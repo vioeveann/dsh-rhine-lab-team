@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { normalizeBot } from '../host/bots.js'
 import { botAgentOptions } from '../host/tools.js'
 import { installTeamMode } from '../host/team-mode.js'
+import { describeLlmModels } from '../host/models.js'
 
 /** 收集路由注册的假 webServer 服务。 */
 function fakeWebServer() {
@@ -63,6 +64,37 @@ test('botAgentOptions：都没设置就返回 undefined，让子会话跟随主�
     model: 'deepseek-pro',
     reasoningEffort: 'max',
   })
+})
+
+test('describeLlmModels 逐模型取推理档位，取不到就按无档位处理', async () => {
+  const llm = {
+    listProviders: () => [{ id: 'deepseek', name: 'DeepSeek' }, { id: 'broken', name: 'Broken' }],
+    listModels: async (provider) => {
+      if (provider === 'broken') throw new Error('provider down')
+      return [
+        { id: 'flash', name: 'Flash' },
+        { id: 'pro', name: 'Pro' },
+      ]
+    },
+    resolveModelInfo: async (provider, model) => {
+      if (model === 'pro') throw new Error('unsupported')
+      return {
+        reasoning: {
+          efforts: [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }],
+          defaultEffort: 'high',
+        },
+      }
+    },
+  }
+
+  const groups = await describeLlmModels(llm)
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].provider, 'deepseek')
+  assert.equal(groups[0].name, 'DeepSeek')
+  assert.deepEqual(groups[0].models[0].efforts, [{ id: 'off', name: 'Off' }, { id: 'high', name: 'High' }])
+  assert.equal(groups[0].models[0].defaultEffort, 'high')
+  assert.deepEqual(groups[0].models[1].efforts, [])
+  assert.equal(groups[0].models[1].defaultEffort, '')
 })
 
 test('/dsh-team/models 把模型声明过的推理档位与默认档一起下发', async () => {

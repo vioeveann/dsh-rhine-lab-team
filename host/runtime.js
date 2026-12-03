@@ -21,6 +21,7 @@ import { createUsageBook } from './usage.js'
 import { createMailbox } from './mailbox.js'
 import { migrateDataRoot, resolveDataRoot } from './paths.js'
 import { privateEntryOf, readPrivateState } from './private-chat.js'
+import { describeLlmModels } from './models.js'
 import { createPersonaWatcher } from './persona-watch.js'
 /**
  * 工具层和面板路由这两块改得最勤，所以带缓存戳动态 import：
@@ -378,28 +379,7 @@ export async function apply(ctx, config = {}) {
         } catch {
           return []
         }
-        if (!llm?.listProviders || !llm?.listModels) return []
-        const groups = []
-        for (const provider of llm.listProviders()) {
-          try {
-            const models = await llm.listModels(provider.id)
-            groups.push({
-              provider: provider.id,
-              name: provider.name ?? provider.id,
-              models: models.map((model) => ({
-                id: model.id,
-                name: model.name ?? model.id,
-                // 推理等级跟着模型一起下发：面板只在模型声明了档位时才显示下拉。
-                efforts: (Array.isArray(model.reasoning?.efforts) ? model.reasoning.efforts : [])
-                  .map((effort) => ({ id: String(effort?.id ?? ''), name: effort?.name ?? effort?.id ?? '' })),
-                defaultEffort: typeof model.reasoning?.defaultEffort === 'string' ? model.reasoning.defaultEffort : '',
-              })),
-            })
-          } catch {
-            // 某个 provider 取不到就跳过，别拖垮整个下拉
-          }
-        }
-        return groups
+        return describeLlmModels(llm)
       },
       getSettings: () => SETTINGS,
       saveSettings: async (patch) => {
