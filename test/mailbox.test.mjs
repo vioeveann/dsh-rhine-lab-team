@@ -117,3 +117,13 @@ test('replySubject：只加一次前缀，长主题截断到上限，不会让�
   assert.equal(replySubject(long).length, 120)
   assert.ok(replySubject(long).startsWith('回复：'))
 })
+
+test('默认能力卡：成员信箱三个工具不下发 deny，派活/评审照旧拦', async () => {
+  const { DEFAULT_DENY } = await import('../host/tools.js')
+  for (const name of ['team_send', 'team_inbox', 'team_reply']) {
+    assert.equal(DEFAULT_DENY.includes(name), false, `${name} 不该被默认 deny，否则 Bot 之间发不了信`)
+  }
+  for (const name of ['team_dispatch', 'team_review', 'team_assign', 'team_teach']) {
+    assert.equal(DEFAULT_DENY.includes(name), true, `${name} 仍应留在默认 deny 里`)
+  }
+})

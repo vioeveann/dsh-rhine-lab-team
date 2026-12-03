@@ -1211,7 +1211,8 @@ export const DEFAULT_DENY = [
   'ask_user_question',
   'request_user_input',
   // 团队协作只属于主会话：Bot 的私聊 / 工作聊天里开着就是无限套娃。
-  // 记忆那几个（team_memory_*、team_recall）留着，Bot 还得记自己的教训。
+  // 记忆那几个（team_memory_*、team_recall）和成员信箱三个留着：前者 Bot 要记
+  // 自己的教训，后者是 Bot 之间对齐用的，不会套娃，所以不在本表里。
   'team_dispatch',
   'team_dispatch_many',
   'team_plan',
@@ -1226,9 +1227,6 @@ export const DEFAULT_DENY = [
   'team_teach',
   'team_improve',
   'team_user_feedback',
-  'team_send',
-  'team_inbox',
-  'team_reply',
 ]
 
 /**
@@ -1493,6 +1491,10 @@ export function registerTeamTools(ctx, options) {
   /** 当前会话属于哪个 Bot：子会话的 sessionId 在账本里。 */
   function botOfSession(sessionId) {
     if (!sessionId) return ''
+    // 子会话刚 spawn 时账本还没写 sessionId，先看 pending；
+    // 不然信箱工具的 when 在建工具目录那一刻就判成「这不是 Bot」。
+    const early = pending?.get?.(sessionId)?.bot?.id
+    if (early) return early
     let hit = ''
     for (const entry of tasks?.values?.() ?? []) {
       if (entry.sessionId !== sessionId) continue
@@ -2180,6 +2182,8 @@ export function registerTeamTools(ctx, options) {
       const parentSession = exec?.agent?.session?.header?.id
       tasks?.set(taskId, {
         taskId,
+        // 先写上：子会话建工具目录时 botOfSession 要靠它认人。
+        sessionId: childId,
         bot: bot.id,
         parentSession,
         cwd: taskDir,
@@ -5571,9 +5575,10 @@ export function installChildDecoration(ctx, options) {
           if (typeof tools?.guard === 'function') {
             tools.guard((exec) => {
               const name = String(exec?.name ?? '')
-              // 记忆那几个留着：Bot 还得记自己的教训。
+              // 记忆和成员信箱留着：前者 Bot 要记教训，后者是 Bot 之间对齐用的，不会套娃。
               if (!name.startsWith('team_')) return undefined
               if (name.startsWith('team_memory_') || name === 'team_recall') return undefined
+              if (name === 'team_send' || name === 'team_inbox' || name === 'team_reply') return undefined
               return '团队协作只在主会话开。你是被叫来说话 / 干活的，要派活回主会话找秘书。'
             })
             await debug?.({ event: 'bot-no-team', bot: hit.bot.id, ok: true })
