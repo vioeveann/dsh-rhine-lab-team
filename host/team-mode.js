@@ -16,6 +16,7 @@ import { blankPrivateState, readPrivateState } from './private-chat.js'
 import { addActionBot, botsForSession, explicitTeamBots, loadTeams, saveTeams, setSessionTeam } from './teams.js'
 import { createGroup, groupOf, loadGroups, normalizeGroups, removeGroup, renameGroup, saveGroups } from './groups.js'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { growthSummary, normalizeGrowth } from './growth.js'
 import { sumTaskTokens } from './usage.js'
 import { updateGrowth } from './growth-store.js'
@@ -23,6 +24,11 @@ import { commitMemory } from './memory.js'
 import { runningBots } from './live-watch.js'
 
 const SWITCH_ROUTE = '/dsh-team/team-mode'
+/**
+ * 插件包目录。docs 跟着 npm 包走，数据目录（root）里从来没有它，
+ * 所以要读文档得从包目录读，不能从 root 读。
+ */
+const PACKAGE_ROOT = fileURLToPath(new URL('..', import.meta.url))
 /** 某个会话是不是 Bot 的私聊 / 工作聊天（客户端据此藏「团队协作」开关）。 */
 const SESSION_KIND_ROUTE = '/dsh-team/session-kind'
 const ROSTER_ROUTE = '/dsh-team/roster'
@@ -949,7 +955,8 @@ export function installTeamMode(ctx, options) {
         return
       }
       try {
-        const text = await readFile(join(root, 'docs', 'QUICKSTART.md'), 'utf8')
+        // docs 跟着 npm 包走，不在数据目录里；从包目录读。
+        const text = await readFile(join(PACKAGE_ROOT, 'docs', 'QUICKSTART.md'), 'utf8')
         json(res, 200, { ok: true, text })
       } catch (error) {
         json(res, 404, { ok: false, error: `读不到使用说明：${String(error?.message ?? error)}` })
