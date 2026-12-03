@@ -2005,22 +2005,37 @@ export function registerTeamTools(ctx, options) {
       let mailBlock = ''
       let mailMessages = []
       try {
-        mailMessages = await mailbox?.peekForPrompt?.(bot.id, 5) ?? []
+        // 先预占，确认前不会重复出现在下一张任务单里；老版本信箱退回只读偷看。
+        mailMessages = typeof mailbox?.claimForPrompt === 'function'
+          ? await mailbox.claimForPrompt(bot.id, 5)
+          : await mailbox?.peekForPrompt?.(bot.id, 5) ?? []
         mailBlock = formatMailPrompt(mailMessages)
       } catch (error) {
         await debug?.({ event: 'mailbox-prompt', ok: false, bot: bot.id, error: String(error?.message ?? error) })
       }
-      // 只有任务真正启动后才标已读；拼任务单时只观察。
+      // 只有任务真正启动后才确认已读；拼任务单时只预占。
       const markPromptMailRead = async () => {
         if (mailMessages.length === 0) return
+        const ids = mailMessages.map((message) => message.id)
         try {
-          await mailbox?.markRead?.(bot.id, mailMessages.map((message) => message.id))
+          if (typeof mailbox?.confirmPrompt === 'function') await mailbox.confirmPrompt(bot.id, ids)
+          else await mailbox?.markRead?.(bot.id, ids)
         } catch (error) {
           await debug?.({ event: 'mailbox-mark-read', ok: false, bot: bot.id, error: String(error?.message ?? error) })
         }
       }
+      // 任务没起来：把预占还回去，下一件活还能看到这封信。
+      const releasePromptMail = async () => {
+        if (mailMessages.length === 0) return
+        try {
+          await mailbox?.releasePrompt?.(bot.id, mailMessages.map((message) => message.id))
+        } catch (error) {
+          await debug?.({ event: 'mailbox-release', ok: false, bot: bot.id, error: String(error?.message ?? error) })
+        }
+      }
       const brief = buildTaskPrompt({ ...args, task }) + handoffNote + retryBlock + auditBlock + mailBlock
       if (!brief) {
+        await releasePromptMail()
         return JSON.stringify({ status: 'failed', error: '任务单是空的' })
       }
       // 同一件成果的后续改动（改、补、优化）：回原会话，不新开。
@@ -2029,9 +2044,11 @@ export function registerTeamTools(ctx, options) {
       if (continueFrom !== '') {
         const previous = tasks?.get(continueFrom)
         if (!previous) {
+          await releasePromptMail()
           return JSON.stringify({ status: 'failed', error: `continueFrom 找不到这条任务：${continueFrom}` })
         }
         if (previous.bot !== bot.id) {
+          await releasePromptMail()
           return JSON.stringify({
             status: 'failed',
             error: `这件活是 ${previous.bot} 的，不能换人续；让 ${previous.bot} 改，或者当成新活新开会话。`,
@@ -2069,6 +2086,7 @@ export function registerTeamTools(ctx, options) {
       const suppliedTaskId = String(args?.__taskId ?? '').trim()
       const fromQueue = args?.__fromQueue === true
       if (suppliedTaskId !== '' && tasks?.has(suppliedTaskId) && !fromQueue) {
+        await releasePromptMail()
         return JSON.stringify({ status: 'failed', error: `任务号已存在：${suppliedTaskId}` })
       }
       const taskId = suppliedTaskId || newTaskId()
@@ -2146,6 +2164,7 @@ export function registerTeamTools(ctx, options) {
       const gate = canStartTask(tasks, parentSessionForLimit, limit, { audit: bot.id === AUDITOR_ID })
       // 批量派活自己按并发上限分批，不再逐件过这个闸。
       if (!gate.ok && args?.__batch !== true) {
+        await releasePromptMail()
         return JSON.stringify({
           status: 'queued',
           bot: bot.id,
@@ -2254,6 +2273,7 @@ export function registerTeamTools(ctx, options) {
         started = await startChild()
         await markPromptMailRead()
       } catch (error) {
+        await releasePromptMail()
         pending.delete(childId)
         running.delete(taskId)
         const failed = tasks?.get(taskId)
@@ -2996,8 +3016,11 @@ export function registerTeamTools(ctx, options) {
             if (row.from === identity) { to = row.to; break }
           }
           if (!to || to === identity) return JSON.stringify({ ok: false, error: '线程里找不到可回复的对方' })
-          if (to === 'secretary' || to === 'user') {
-            return JSON.stringify({ ok: false, error: '不能回复秘书或用户；请把结论写回任务结果' })
+          if (to === 'secretary') {
+            return JSON.stringify({ ok: false, error: '这封信是秘书发的，不用回；把结论写回任务结果，秘书会替你转述' })
+          }
+          if (to === 'user') {
+            return JSON.stringify({ ok: false, error: '不能给用户发信；把结论写回任务结果' })
           }
           const recipient = await readRecipient(to)
           if (!recipient) return JSON.stringify({ ok: false, error: `对方已不在团队里或已停用：${to}` })

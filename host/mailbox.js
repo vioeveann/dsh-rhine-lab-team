@@ -8,12 +8,16 @@
  * recipient.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
 const MAX_BODY = 4000
 const MAX_SUBJECT = 120
 const MAX_PER_HOUR = 20
+// 已读信保留 30 天；未读的不清，免得把还没看的信误删。
+const MAIL_RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+// 任务单预占的存活时间：派活走到一半出错时，过期自己放开，不会永久藏着信。
+const CLAIM_TTL_MS = 10 * 60 * 1000
 
 /** @param {unknown} value */
 function text(value) {
@@ -56,7 +60,11 @@ export function createMailbox({ root }) {
 
   async function writeAll(rows) {
     await mkdir(dir, { recursive: true })
-    await writeFile(file, rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : ''), 'utf8')
+    const payload = rows.map((row) => JSON.stringify(row)).join('\n') + (rows.length ? '\n' : '')
+    // 先写临时文件再改名：进程中途挂掉也不会留下半截 JSONL。
+    const tmp = `${file}.${process.pid}.tmp`
+    await writeFile(tmp, payload, 'utf8')
+    await rename(tmp, file)
   }
 
   /**
@@ -74,7 +82,10 @@ export function createMailbox({ root }) {
       if (body.length > MAX_BODY) throw new Error(`正文不能超过 ${MAX_BODY} 字`)
       if (subject.length > MAX_SUBJECT) throw new Error(`主题不能超过 ${MAX_SUBJECT} 字`)
 
-      const rows = await readAll()
+      const rawRows = await readAll()
+      // 顺手清掉 30 天前的已读信；未读和近期的不动。
+      const cutoff = Date.now() - MAIL_RETENTION_MS
+      const rows = rawRows.filter((row) => !row.readAt || Number(row.createdAt ?? 0) >= cutoff)
       const hourAgo = Date.now() - 60 * 60 * 1000
       const recent = rows.filter((row) => row.from === from && Number(row.createdAt) >= hourAgo).length
       if (recent >= MAX_PER_HOUR) throw new Error(`发得太频繁：每小时最多 ${MAX_PER_HOUR} 条`)
@@ -145,6 +156,58 @@ export function createMailbox({ root }) {
     })
   }
 
+  /**
+   * 已经拼进某个任务单、但还没确认的消息：并发派活时第二轮不会重复注入。
+   * 只放内存；10 分钟没确认就自动过期，避免派活中途异常把信一直藏住。
+   */
+  const claims = new Map()
+
+  function claimEntry(botId) {
+    const entry = claims.get(botId)
+    if (entry && Date.now() - entry.at < CLAIM_TTL_MS) return entry
+    const fresh = { ids: new Set(), at: Date.now() }
+    claims.set(botId, fresh)
+    return fresh
+  }
+
+  function dropClaims(botId, ids) {
+    const entry = claims.get(botId)
+    if (!entry) return
+    for (const messageId of ids) entry.ids.delete(messageId)
+    if (entry.ids.size === 0) claims.delete(botId)
+  }
+
+  /** 取未读给任务单并预占；同一批消息在确认前不会出现在第二张任务单里。 */
+  function claimForPrompt(botId, limit = 5) {
+    return locked(async () => {
+      const id = text(botId)
+      const entry = claimEntry(id)
+      const rows = (await readAll())
+        .filter((row) => row.to === id && !row.readAt && !entry.ids.has(row.id))
+        .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+        .slice(0, Math.max(1, Math.min(20, Number(limit) || 5)))
+      if (rows.length === 0) return []
+      for (const row of rows) entry.ids.add(row.id)
+      entry.at = Date.now()
+      return rows
+    })
+  }
+
+  /** 任务真的启动后再确认：标已读并释放预占。 */
+  async function confirmPrompt(botId, ids) {
+    const list = (Array.isArray(ids) ? ids : []).map((value) => text(value)).filter(Boolean)
+    try {
+      if (list.length > 0) await markRead(botId, list)
+    } finally {
+      dropClaims(text(botId), list)
+    }
+  }
+
+  /** 任务没起来：释放预占，信留到下一次。 */
+  function releasePrompt(botId, ids) {
+    dropClaims(text(botId), (Array.isArray(ids) ? ids : []).map((value) => text(value)).filter(Boolean))
+  }
+
   /** Unread messages for a bot, WITHOUT marking them read. */
   function peekForPrompt(botId, limit = 5) {
     return locked(async () => {
@@ -188,7 +251,20 @@ export function createMailbox({ root }) {
     return counts
   }
 
-  return { file, send, inbox, thread, forTask, markRead, peekForPrompt, takeForPrompt, unreadCounts }
+  return {
+    file,
+    send,
+    inbox,
+    thread,
+    forTask,
+    markRead,
+    peekForPrompt,
+    takeForPrompt,
+    claimForPrompt,
+    confirmPrompt,
+    releasePrompt,
+    unreadCounts,
+  }
 }
 
 /**
@@ -211,5 +287,6 @@ export function formatMailPrompt(messages) {
     lines.push(`  ${String(row.body ?? '').replace(/\n/g, '\n  ')}`)
   }
   lines.push('要回复，用 team_reply(threadId, body)；只看不回复可以用 team_inbox。')
+  lines.push('秘书发来的信不用回；把结论写回任务结果，秘书会转述。')
   return lines.join('\n')
 }

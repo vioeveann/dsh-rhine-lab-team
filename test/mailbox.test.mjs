@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -88,6 +88,7 @@ test('mailbox：takeForPrompt 取出未读并标读，formatMailPrompt 带线程
     assert.equal(taken.length, 1)
     assert.match(formatMailPrompt(taken), /来自 auditor/)
     assert.match(formatMailPrompt(taken), /team_reply/)
+    assert.match(formatMailPrompt(taken), /秘书发来的信不用回/)
     assert.deepEqual(await box.takeForPrompt('writer'), [])
   } finally {
     await rm(root, { recursive: true, force: true })
@@ -125,5 +126,59 @@ test('默认能力卡：成员信箱三个工具不下发 deny，派活/评审�
   }
   for (const name of ['team_dispatch', 'team_review', 'team_assign', 'team_teach']) {
     assert.equal(DEFAULT_DENY.includes(name), true, `${name} 仍应留在默认 deny 里`)
+  }
+})
+
+test('mailbox：claimForPrompt 预占后并发派活不重复注入，确认后标读', async () => {
+  const { root, box } = await fixture()
+  try {
+    await box.send({ from: 'auditor', to: 'writer', subject: '甲', body: '第一封' })
+    await box.send({ from: 'auditor', to: 'writer', subject: '乙', body: '第二封' })
+    const first = await box.claimForPrompt('writer')
+    assert.equal(first.length, 2)
+    // 第二张任务单拼的时候，同一批信已经被预占，不会再塞一遍。
+    assert.deepEqual(await box.claimForPrompt('writer'), [])
+    await box.confirmPrompt('writer', first.map((row) => row.id))
+    assert.equal((await box.unreadCounts()).writer, undefined)
+    assert.deepEqual(await box.claimForPrompt('writer'), [])
+    await box.send({ from: 'auditor', to: 'writer', subject: '丙', body: '第三封' })
+    assert.equal((await box.claimForPrompt('writer')).length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('mailbox：派活失败时 releasePrompt 把信还回去，不算已读', async () => {
+  const { root, box } = await fixture()
+  try {
+    await box.send({ from: 'auditor', to: 'writer', subject: '待核', body: '先预占。' })
+    const claimed = await box.claimForPrompt('writer')
+    assert.equal(claimed.length, 1)
+    await box.releasePrompt('writer', claimed.map((row) => row.id))
+    const again = await box.claimForPrompt('writer')
+    assert.equal(again.length, 1)
+    assert.equal(again[0].id, claimed[0].id)
+    assert.equal((await box.unreadCounts()).writer, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('mailbox：清理 30 天前的已读信，未读和近期的不动', async () => {
+  const { root, box } = await fixture()
+  try {
+    await box.send({ from: 'auditor', to: 'writer', body: '预热目录' })
+    const old = Date.now() - 31 * 24 * 60 * 60 * 1000
+    const rows = [
+      { id: 'm-old-read', from: 'a', to: 'b', subject: '旧', body: '已读', threadId: 'th', taskId: '', chainId: '', createdAt: old, readAt: old + 1000 },
+      { id: 'm-old-unread', from: 'a', to: 'b', subject: '旧', body: '未读', threadId: 'th', taskId: '', chainId: '', createdAt: old, readAt: null },
+    ]
+    await writeFile(box.file, rows.map((row) => JSON.stringify(row)).join('\n') + '\n', 'utf8')
+    await box.send({ from: 'collector', to: 'writer', body: '新信' })
+    const raw = await readFile(box.file, 'utf8')
+    assert.equal(raw.includes('m-old-read'), false, '30 天前的已读信应被清掉')
+    assert.ok(raw.includes('m-old-unread'), '旧但未读的信不能清')
+  } finally {
+    await rm(root, { recursive: true, force: true })
   }
 })
