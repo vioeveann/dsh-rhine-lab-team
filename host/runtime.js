@@ -35,6 +35,7 @@ const {
   registerMemoryTools,
   registerTeamTools,
   SECRETARY_RULES,
+  withNormalizedToolParameters,
 } = toolsModule
 const { installTeamMode, readRoster } = teamModeModule
 
@@ -406,17 +407,20 @@ export async function apply(ctx, config = {}) {
   }
 
   try {
-    const tools = ctx.get('tools')
+    const rawTools = ctx.get('tools')
     const agents = ctx.get('agents')
     const subagents = ctx.get('subagents')
-    if (!tools || !agents || !subagents) {
+    if (!rawTools || !agents || !subagents) {
       await debug({
         event: 'tools',
         ok: false,
-        error: `missing service(s): tools=${Boolean(tools)} agents=${Boolean(agents)} subagents=${Boolean(subagents)}`,
+        error: `missing service(s): tools=${Boolean(rawTools)} agents=${Boolean(agents)} subagents=${Boolean(subagents)}`,
       })
       return
     }
+    // Kimi / Moonshot 要求 tools[].function.parameters 必须是根为 object 的
+    // JSON Schema；本插件没走官方 defineTool，参数说明是扁平的，这里统一规范化。
+    const tools = withNormalizedToolParameters(rawTools)
   const disposeTools = registerTeamTools(ctx, {
       api: TEAM_API,
       root: ROOT,

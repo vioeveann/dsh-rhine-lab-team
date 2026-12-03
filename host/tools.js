@@ -1372,6 +1372,53 @@ export function canStartTask(tasks, sessionId, limit, options = {}) {
  * @param options - `{ root, tools, agents, subagents, debug, pending }`.
  * @returns the tools disposer.
  */
+/**
+ * 把插件的扁平参数说明（`{ key: { type, required } }`）转成模型 API 要求的、
+ * 根为 object 的 JSON Schema。
+ *
+ * DSH 的 `tools.register` 不会转换 `parameters`——转换只在官方 `defineTool`
+ * 里做。本插件绕过了 `defineTool`，所以发出去的是扁平说明：DeepSeek 上游
+ * 容忍，Kimi / Moonshot 直接回 400
+ * `tools.function.parameters.type is required and must be "object"`。
+ * @param spec - 扁平参数说明，或已经是标准 schema。
+ * @returns 标准 JSON Schema（已是标准形状时原样返回）。
+ */
+export function normalizeToolParameters(spec) {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return spec
+  if (spec.type === 'object' && spec.properties) return spec
+  const properties = {}
+  const required = []
+  for (const [key, value] of Object.entries(spec)) {
+    if (!value || typeof value !== 'object') continue
+    const { required: isRequired, ...rest } = value
+    properties[key] = rest
+    if (isRequired === true) required.push(key)
+  }
+  return { type: 'object', properties, ...(required.length > 0 ? { required } : {}) }
+}
+
+/**
+ * 包住 tools 服务，让每次 `register` 都先把扁平参数说明规范化。
+ * 其余方法和属性原样透传。
+ * @param tools - 宿主 tools 服务。
+ * @returns 同一个服务接口的包装。
+ */
+export function withNormalizedToolParameters(tools) {
+  if (!tools || typeof tools.register !== 'function') return tools
+  return new Proxy(tools, {
+    get(target, prop, receiver) {
+      if (prop === 'register') {
+        return (definition, options) => {
+          const parameters = normalizeToolParameters(definition?.parameters)
+          return target.register(parameters === undefined ? definition : { ...definition, parameters }, options)
+        }
+      }
+      const value = Reflect.get(target, prop, receiver)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
 export function registerTeamTools(ctx, options) {
   const { root, tools, agents, subagents, debug, pending, tasks, mailbox, isTeamSession, persistTasks, usageBook } = options
   // 人设段的撤换句柄：改完人设要让「已经开着的会话」下一轮就吃到新设定，
@@ -5106,7 +5153,7 @@ function registerRememberTool({ agent, bot, root, debug }) {
   }
   if (!tools) tools = agent?.ctx?.tools
   if (!tools || typeof tools.register !== 'function') return false
-  tools.register({
+  withNormalizedToolParameters(tools).register({
     name: 'remember',
     description:
       '只在用户明确说「记住 / 记一下 / 以后都这样」时用：把一条结论写进项目记忆。一次一条，写结论不写对话原文。',
