@@ -538,8 +538,10 @@ export function installTeamMode(ctx, options) {
           messages = await mailbox.thread(threadId)
         } else if (bot !== '') {
           messages = await mailbox.inbox(bot, { limit })
+        } else if (taskId !== '') {
+          messages = await mailbox.forTask(taskId, limit)
         } else {
-          json(res, 400, { error: '要 bot 或 threadId' })
+          json(res, 400, { error: '要 bot、threadId 或 taskId' })
           return
         }
         if (taskId !== '') messages = messages.filter((row) => row.taskId === taskId)

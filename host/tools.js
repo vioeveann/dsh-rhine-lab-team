@@ -34,7 +34,7 @@ import { growthDetail, growthSummary, promote, regrade, settleRepeat, settleTask
 import { taskGain } from './progress.js'
 import { loadBots, stripSoulPlaceholder } from './bots.js'
 import { chatRootAlive } from './chat-session.js'
-import { formatMailPrompt } from './mailbox.js'
+import { formatMailPrompt, replySubject } from './mailbox.js'
 import { forgetChild, noteChildState } from './live-watch.js'
 
 /** 插件自带审计员的 id；打 excellent 前必须先有它的审计记录。 */
@@ -3001,7 +3001,7 @@ export function registerTeamTools(ctx, options) {
           const result = await mailbox.send({
             from: identity,
             to,
-            subject: source?.subject ? `回复：${source.subject}` : '回复',
+            subject: replySubject(source?.subject),
             body: args?.body,
             threadId,
             taskId: source?.taskId,

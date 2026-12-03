@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createMailbox, formatMailPrompt } from '../host/mailbox.js'
+import { createMailbox, formatMailPrompt, replySubject } from '../host/mailbox.js'
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'dsh-mailbox-'))
@@ -92,4 +92,28 @@ test('mailbox：takeForPrompt 取出未读并标读，formatMailPrompt 带线程
   } finally {
     await rm(root, { recursive: true, force: true })
   }
+})
+
+test('mailbox：按任务号取线程，错任务的信不混进来', async () => {
+  const { root, box } = await fixture()
+  try {
+    await box.send({ from: 'auditor', to: 'writer', body: '属于 A', taskId: 't-a' })
+    await box.send({ from: 'writer', to: 'auditor', body: '也属于 A', taskId: 't-a' })
+    await box.send({ from: 'auditor', to: 'writer', body: '属于 B', taskId: 't-b' })
+    const rows = await box.forTask('t-a')
+    assert.equal(rows.length, 2)
+    assert.deepEqual(rows.map((row) => row.body), ['属于 A', '也属于 A'])
+    assert.deepEqual(await box.forTask('t-none'), [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('replySubject：只加一次前缀，长主题截断到上限，不会让回复失败', async () => {
+  assert.equal(replySubject('口径'), '回复：口径')
+  assert.equal(replySubject('回复：口径'), '回复：口径')
+  assert.equal(replySubject(''), '回复：（无主题）')
+  const long = '甲'.repeat(120)
+  assert.equal(replySubject(long).length, 120)
+  assert.ok(replySubject(long).startsWith('回复：'))
 })

@@ -115,6 +115,16 @@ export function createMailbox({ root }) {
       .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
   }
 
+  /** All messages tied to one task, oldest first. */
+  async function forTask(taskId, limit = 200) {
+    const id = text(taskId)
+    if (!id) return []
+    return (await readAll())
+      .filter((row) => row.taskId === id)
+      .sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))
+      .slice(0, Math.max(1, Math.min(200, Number(limit) || 200)))
+  }
+
   /** Mark messages read for one recipient.  Returns the number changed. */
   function markRead(botId, ids) {
     return locked(async () => {
@@ -178,7 +188,17 @@ export function createMailbox({ root }) {
     return counts
   }
 
-  return { file, send, inbox, thread, markRead, peekForPrompt, takeForPrompt, unreadCounts }
+  return { file, send, inbox, thread, forTask, markRead, peekForPrompt, takeForPrompt, unreadCounts }
+}
+
+/**
+ * Reply subject for a thread.  Keeps one "回复：" prefix and never exceeds the
+ * stored subject limit, so a long original subject cannot make a reply fail.
+ */
+export function replySubject(subject) {
+  const base = text(subject) || '（无主题）'
+  const prefixed = base.startsWith('回复：') ? base : `回复：${base}`
+  return prefixed.slice(0, MAX_SUBJECT)
 }
 
 /** Format unread messages for injection into a task prompt. */
