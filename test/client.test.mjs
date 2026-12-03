@@ -132,7 +132,8 @@ test('a member fence renders a card with name, role and body', async () => {
   const text = textOf(tree)
   assert.match(text, /@nova/)
   assert.match(text, /研究员/)
-  assert.match(text, /等你验收/)
+  // 「等你验收」是秘书的事，卡片上不该出现，免得用户以为要自己点。
+  assert.doesNotMatch(text, /等你验收/)
   assert.match(text, /三篇文献都找到了/)
   assert.match(text, /task-7/)
 })

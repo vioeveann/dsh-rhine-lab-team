@@ -180,6 +180,8 @@ window.__ModuleLoader__.load({
       const pill = document.createElement('span')
       pill.dataset.role = 'status'
       pill.textContent = statusLabel
+      // 待验收是秘书的事，不给用户看这个章，免得误以为要自己点。
+      if (status === 'ready') pill.style.display = 'none'
       pill.style.cssText = [
         `color:${toneOf(status)}`,
         `border:1px solid ${toneOf(status)}`,
@@ -475,7 +477,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontWeight: 650, fontSize: 14 } }, name),
             h('span', { style: { color: p.dim, fontSize: 12 } }, `@${data.id}`),
             role ? h('span', { style: { color: p.faint, fontSize: 12 } }, `· ${role}`) : null,
-            h(
+            statusKey === 'ready' ? null : h(
               'span',
               {
                 style: {
@@ -6503,7 +6505,7 @@ function createMembersPanel(React, host) {
       },
       boardOpen ? '全部任务' : '最近任务',
       recent.some((task) => task.status === 'ready')
-        ? h('span', { style: { color: p.warn } }, `待验收 ${recent.filter((task) => task.status === 'ready').length}`)
+        ? h('span', { style: { color: p.warn } }, `待秘书验收 ${recent.filter((task) => task.status === 'ready').length}`)
         : null,
       recent.some((task) => task.stuck)
         ? h('span', { style: { color: p.danger } }, `卡住 ${recent.filter((task) => task.stuck).length}`)

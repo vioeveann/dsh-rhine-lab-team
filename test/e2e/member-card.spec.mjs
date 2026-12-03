@@ -110,7 +110,7 @@ test('member card renders name, roster and latest status in a real browser', asy
   await expect(card).toContainText('资料整理')
   await expect(card).toContainText('@collector')
   await expect(card).toContainText('资料处理')
-  await expect(card).toContainText('等你验收')
+  await expect(card).not.toContainText('等你验收')
   await expect(card).toContainText('简报已交付')
   await expect(card).toContainText('t-mwrlf2rr33wv')
 })
