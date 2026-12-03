@@ -32,7 +32,7 @@ const leadAgent = { session: { header: { id: 'session-test', parentSession: unde
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'dsh-team-batch-'))
   await mkdir(join(root, 'bots'), { recursive: true })
-  await writeFile(join(root, 'bots', 'a.json'), JSON.stringify({ id: 'a', name: '甲', role: '采集', model: 'deepseek-pro' }), 'utf8')
+  await writeFile(join(root, 'bots', 'a.json'), JSON.stringify({ id: 'a', name: '甲', role: '采集', model: 'deepseek-pro', reasoningEffort: 'max' }), 'utf8')
   await writeFile(join(root, 'bots', 'b.json'), JSON.stringify({ id: 'b', name: '乙', role: '写作' }), 'utf8')
   await writeFile(join(root, 'bots', 'auditor.json'), JSON.stringify({ id: 'auditor', name: '审计员', role: '成果审计' }), 'utf8')
   return { root, cleanup: () => rm(root, { recursive: true, force: true }) }
@@ -132,8 +132,9 @@ test('team_dispatch_many：互不依赖的活并行跑，任务号不撞', async
     // 子智能体列表显示 Bot 名字，不是 id
     assert.ok(subagents.calls.some((call) => /^甲：任务 t-/.test(call.activation.label)))
     assert.ok(subagents.calls.some((call) => /^乙：任务 t-/.test(call.activation.label)))
-    // 名册里指定的模型必须带到激活参数里；没指定的留空跟随默认
+    // 名册里指定的模型与推理等级必须带到激活参数里；没指定的留空跟随主会话
     assert.equal(subagents.calls.find((call) => call.activation.name.startsWith('a-'))?.activation_agentOptions?.model, 'deepseek-pro')
+    assert.equal(subagents.calls.find((call) => call.activation.name.startsWith('a-'))?.activation_agentOptions?.reasoningEffort, 'max')
     assert.equal(subagents.calls.find((call) => call.activation.name.startsWith('b-'))?.activation_agentOptions, null)
     // 审计单必须带固定口径：先查交付物在不在、是不是空的。
     const auditCall = subagents.calls.find((call) => call.activation.name.startsWith('auditor-'))

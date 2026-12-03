@@ -29,6 +29,9 @@ export function normalizeBot(input, options = {}) {
   if (role === '') return { ok: false, error: '职责不能为空' }
   if (persona.length > 4000) return { ok: false, error: '人设太长了（上限 4000 字）' }
   const model = String(input?.model ?? '').trim()
+  // 推理等级：空串表示跟随主会话；只收 DSH 的 effort id 形态，非法内容直接丢弃。
+  const reasoningEffortRaw = String(input?.reasoningEffort ?? '').trim()
+  const reasoningEffort = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(reasoningEffortRaw) ? reasoningEffortRaw : ''
   const group = String(input?.group ?? '').trim()
   // 星级 1–6；0/空表示不评。
   const starsRaw = Number(input?.stars ?? 0)
@@ -51,6 +54,7 @@ export function normalizeBot(input, options = {}) {
     role,
     persona,
     ...(model === '' ? {} : { model }),
+    ...(reasoningEffort === '' ? {} : { reasoningEffort }),
     ...(group === '' ? {} : { group }),
     ...(stars === 0 ? {} : { stars }),
     ...(note === '' ? {} : { note }),

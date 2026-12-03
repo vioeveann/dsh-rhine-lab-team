@@ -3105,6 +3105,68 @@ function createMembersPanel(React, host) {
     )
   }
 
+  /**
+   * 推理等级的可选项：选了具体模型就看那个模型声明过的档位；
+   * 留空跟随主会话时取所有模型的并集（DSH 同一 provider 下 effort id 是同一套）。
+   */
+  function reasoningEffortChoices(modelGroups, model) {
+    const groups = Array.isArray(modelGroups) ? modelGroups : []
+    const pick = (entry) => (Array.isArray(entry?.efforts) ? entry.efforts : [])
+      .filter((effort) => effort && typeof effort.id === "string" && effort.id !== "")
+      .map((effort) => ({ id: effort.id, name: effort.name ?? effort.id }))
+    if (typeof model === "string" && model !== "") {
+      for (const group of groups) {
+        for (const entry of group?.models ?? []) {
+          if (entry?.id === model) return pick(entry)
+        }
+      }
+      return []
+    }
+    const seen = new Set()
+    const merged = []
+    for (const group of groups) {
+      for (const entry of group?.models ?? []) {
+        for (const effort of pick(entry)) {
+          if (seen.has(effort.id)) continue
+          seen.add(effort.id)
+          merged.push(effort)
+        }
+      }
+    }
+    return merged
+  }
+
+  /** 模型和星级之间的「推理等级」下拉；模型没声明任何档位时整行不显示。 */
+  function ReasoningEffortField({ modelGroups, model, value, onChange }) {
+    const choices = reasoningEffortChoices(modelGroups, model)
+    if (choices.length === 0) return null
+    const inheritLabel = model === "" ? "跟随主会话" : "跟随模型默认"
+    return h(
+      "label",
+      { style: { display: "flex", alignItems: "center", gap: 8, fontSize: 10, color: RECRUIT_LIGHT.muted } },
+      "推理等级",
+      h(
+        "select",
+        {
+          value: value ?? "",
+          onChange: (event) => onChange(event.target.value),
+          style: {
+            flex: "1 1 0",
+            minWidth: 0,
+            padding: "3px 5px",
+            fontSize: 10,
+            color: RECRUIT_LIGHT.text,
+            background: RECRUIT_LIGHT.field,
+            border: `1px solid ${RECRUIT_LIGHT.line}`,
+            borderRadius: 0,
+          },
+        },
+        h("option", { value: "" }, inheritLabel),
+        choices.map((effort) => h("option", { key: effort.id, value: effort.id }, effort.name)),
+      ),
+    )
+  }
+
   function MemberSettingsInline({ member, onDone }) {
     const [form, setForm] = React.useState(null)
     const [modelGroups, setModelGroups] = React.useState([])
@@ -3195,6 +3257,7 @@ function createMembersPanel(React, host) {
               name: bot.name ?? "",
               role: bot.role ?? "",
               model: bot.model ?? "",
+              reasoningEffort: bot.reasoningEffort ?? "",
               note: bot.note ?? "",
               group: bot.group ?? "",
               stars: Number(bot.stars) || 0,
@@ -3334,6 +3397,8 @@ function createMembersPanel(React, host) {
             name: form.name,
             role: form.role,
             model: form.model,
+            // 空串 = 跟随主会话，服务端会把 reasoningEffort 从 JSON 里删掉。
+            reasoningEffort: form.reasoningEffort ?? "",
             // 空串 = 回「行动预备组」，服务端会把这个字段删掉。
             group: form.group ?? "",
             ...(form.note.trim() === "" ? {} : { note: form.note.trim() }),
@@ -3467,7 +3532,7 @@ function createMembersPanel(React, host) {
           "select",
           {
             value: form.model,
-            onChange: (event) => setForm({ ...form, model: event.target.value }),
+            onChange: (event) => setForm({ ...form, model: event.target.value, reasoningEffort: "" }),
             style: {
               padding: "4px 6px",
               fontSize: 11,
@@ -3485,6 +3550,12 @@ function createMembersPanel(React, host) {
           )),
         ),
       ),
+      h(ReasoningEffortField, {
+        modelGroups,
+        model: form.model,
+        value: form.reasoningEffort,
+        onChange: (reasoningEffort) => setForm({ ...form, reasoningEffort }),
+      }),
       h(
         "label",
         {
@@ -3890,6 +3961,7 @@ function createMembersPanel(React, host) {
       name: "",
       role: "",
       model: "",
+      reasoningEffort: "",
       allow: "",
       deny: "",
       note: "",
@@ -3934,6 +4006,7 @@ function createMembersPanel(React, host) {
           name: form.name,
           role: form.role,
           ...(form.model === "" ? {} : { model: form.model }),
+          ...(form.reasoningEffort === "" ? {} : { reasoningEffort: form.reasoningEffort }),
           ...(form.note.trim() === "" ? {} : { note: form.note.trim() }),
           ...(form.stars > 0 ? { stars: form.stars } : {}),
           ...(Object.keys(tools).length === 0 ? {} : { capability: { tools } }),
@@ -4039,7 +4112,7 @@ function createMembersPanel(React, host) {
           "select",
           {
             value: form.model,
-            onChange: (event) => setForm({ ...form, model: event.target.value }),
+            onChange: (event) => setForm({ ...form, model: event.target.value, reasoningEffort: "" }),
             style: {
               padding: "4px 6px",
               fontSize: 11,
@@ -4057,6 +4130,12 @@ function createMembersPanel(React, host) {
           )),
         ),
       ),
+      h(ReasoningEffortField, {
+        modelGroups,
+        model: form.model,
+        value: form.reasoningEffort,
+        onChange: (reasoningEffort) => setForm({ ...form, reasoningEffort }),
+      }),
       h(
         "label",
         {

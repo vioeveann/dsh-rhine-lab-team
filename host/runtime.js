@@ -386,7 +386,14 @@ export async function apply(ctx, config = {}) {
             groups.push({
               provider: provider.id,
               name: provider.name ?? provider.id,
-              models: models.map((model) => ({ id: model.id, name: model.name ?? model.id })),
+              models: models.map((model) => ({
+                id: model.id,
+                name: model.name ?? model.id,
+                // 推理等级跟着模型一起下发：面板只在模型声明了档位时才显示下拉。
+                efforts: (Array.isArray(model.reasoning?.efforts) ? model.reasoning.efforts : [])
+                  .map((effort) => ({ id: String(effort?.id ?? ''), name: effort?.name ?? effort?.id ?? '' })),
+                defaultEffort: typeof model.reasoning?.defaultEffort === 'string' ? model.reasoning.defaultEffort : '',
+              })),
             })
           } catch {
             // 某个 provider 取不到就跳过，别拖垮整个下拉

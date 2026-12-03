@@ -597,6 +597,21 @@ export function installTeamMode(ctx, options) {
               // 删不掉就保持原样，下次保存再试
             }
           }
+          // 推理等级：显式传空串 = 跟随主会话。normalizeBot 空串不带字段，
+          // merge 会保留旧值，所以保存后直接把 reasoningEffort 从 JSON 里删掉。
+          if (typeof body.reasoningEffort === 'string' && body.reasoningEffort.trim() === '') {
+            try {
+              const file = join(root, 'bots', `${saved.id}.json`)
+              const current = JSON.parse(await readFile(file, 'utf8'))
+              if ('reasoningEffort' in current) {
+                const { reasoningEffort: _droppedEffort, ...rest } = current
+                await writeFile(file, `${JSON.stringify(rest, null, 2)}\n`, 'utf8')
+                delete saved.reasoningEffort
+              }
+            } catch {
+              // 删不掉就保持原样，下次保存再试
+            }
+          }
           if (roleChanged) {
             await updateGrowth(root, saved.id, (_bot, growth) => ({
               ok: true,

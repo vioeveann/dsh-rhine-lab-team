@@ -1256,6 +1256,24 @@ export function capabilityPlan(bot) {
 }
 
 /**
+ * Build the per-child agent options a bot's roster entry asks for.
+ * Empty `model` / `reasoningEffort` mean "follow the parent session"; when both
+ * are empty this returns undefined so DSH inherits provider, model, and
+ * reasoning effort from the delegating agent.
+ * @param bot - bot definition.
+ * @returns `{ model?, reasoningEffort? }` or undefined.
+ */
+export function botAgentOptions(bot) {
+  const model = typeof bot?.model === 'string' ? bot.model.trim() : ''
+  const reasoningEffort = typeof bot?.reasoningEffort === 'string' ? bot.reasoningEffort.trim() : ''
+  if (model === '' && reasoningEffort === '') return undefined
+  return {
+    ...(model === '' ? {} : { model }),
+    ...(reasoningEffort === '' ? {} : { reasoningEffort }),
+  }
+}
+
+/**
  * Count the tasks a session still has in flight.
  * @param tasks - task map.
  * @param sessionId - parent session id.
@@ -2207,17 +2225,24 @@ export function registerTeamTools(ctx, options) {
           signal: exec.signal,
           delivery: 'caller',
         }
-        // 首跑与重试共用同一套启动参数：名册里指定了模型就带上，
-        // 失败时退回默认模型，别让派活整体失败。重试也必须带模型，
+        // 首跑与重试共用同一套启动参数：名册里指定了模型或推理等级就带上，
+        // 失败时退回默认模型（跟随主会话），别让派活整体失败。重试也必须带，
         // 否则同一件活两次跑的不是同一个模型。
         startChild = async () => {
           // 重试不能再占原名字：子会话名在 DSH 里必须唯一。
           const name = `${bot.id}-${taskId}${retryCount > 0 ? `-r${retryCount}` : ''}`.slice(0, 32)
-          if (typeof bot.model === 'string' && bot.model !== '') {
+          const agentOptions = botAgentOptions(bot)
+          if (agentOptions !== undefined) {
             try {
-              return await subagents.startActivation({ ...activation, name, agentOptions: { model: bot.model } })
+              return await subagents.startActivation({ ...activation, name, agentOptions })
             } catch (error) {
-              await debug?.({ event: 'model-override-failed', bot: bot.id, model: bot.model, error: String(error?.message ?? error) })
+              await debug?.({
+                event: 'model-override-failed',
+                bot: bot.id,
+                model: bot.model,
+                reasoningEffort: bot.reasoningEffort,
+                error: String(error?.message ?? error),
+              })
             }
           }
           return subagents.startActivation({ ...activation, name })
@@ -4414,8 +4439,9 @@ export function registerTeamTools(ctx, options) {
         delivery: 'caller',
       }
       try {
-        const started = typeof bot.model === 'string' && bot.model !== ''
-          ? await subagents.startActivation({ ...base, agentOptions: { model: bot.model } }).catch(() => subagents.startActivation(base))
+        const agentOptions = botAgentOptions(bot)
+        const started = agentOptions !== undefined
+          ? await subagents.startActivation({ ...base, agentOptions }).catch(() => subagents.startActivation(base))
           : await subagents.startActivation(base)
         // 不等它说完：会话一建好就把 id 交给面板去打开。
         Promise.resolve(started?.result).catch(() => {})

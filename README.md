@@ -50,7 +50,7 @@ dsh plugin add https://github.com/vioeveann/dsh-rhine-lab-team
 - 不设 token 预算：任务卡会显示真实用量，但不会因为超预算自动停。需要控成本时用并发数、单任务超时和成员能力卡。
 - 防作弊只防手改 JSON：签名密钥在本机文件里，能读到密钥并自己重签的人仍可绕过；它是防误改，不是防本机管理员。
 - 界面目前只有中文；英文界面在计划中。
-- 测试：372 条（`npm test`）+ 2 条浏览器冒烟测试（`test/e2e`）。
+- 测试：376 条（`npm test`）+ 2 条浏览器冒烟测试（`test/e2e`）。
 
 ## 现状（2026-11-23）
 
@@ -58,6 +58,7 @@ dsh plugin add https://github.com/vioeveann/dsh-rhine-lab-team
 
 - **任务单**：结构化字段（目标 / 交付物 / 验收标准 / 红线 / 材料 / 交接来源）
 - **派活** `team_dispatch`：拉起任务会话，人设 + 团队记忆 + soul + 底座规则注入，沙箱 `workspace-write`
+- **推理等级**：Bot 的模型设置和星级之间可选推理等级；不选跟随主会话，选了就把档位（如 off / low / high / max）带进子会话的 `agentOptions`，模型没声明档位时不显示这一行
 - **续做** `continueFrom`：同一件成果的改 / 补 / 优化接回原会话，不新开；和上一件无关的新活照常新开
 - **批量派活** `team_dispatch_many`：一次交多件活，可声明依赖；互不依赖的按并发上限并行，全部回来再汇总
 - **任务依赖**：`dependsOn` 让一件活等上游跑完再开；上游失败/打回，下游直接记 `blocked`，不会 spawn
