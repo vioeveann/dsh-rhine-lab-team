@@ -425,15 +425,22 @@ export function installTeamMode(ctx, options) {
         const raw = url.searchParams.get('sessionId') ?? ''
         const sessionId = raw === 'unknown' ? '' : raw
         const all = [...tasks.values()]
+        // 流程图要看完整流程，20 条不够；看板仍按默认 20 条拉。
+        const limitRaw = Number(url.searchParams.get('limit') ?? '20')
+        const limit = Number.isFinite(limitRaw) ? Math.min(500, Math.max(1, Math.floor(limitRaw))) : 20
         const audits = new Map()
         for (const row of all) if (row.reviewOf) audits.set(row.reviewOf, row)
         const rows = all
           .filter((entry) => sessionId === '' || entry.parentSession === sessionId)
           .sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
-          .slice(0, 20)
+          .slice(0, limit)
           .map((entry) => ({
             taskId: entry.taskId,
             bot: entry.bot,
+            // 任务流程图要一眼看出这活是干什么的：标题取派单正文，老账本没有就留空。
+            title: entry.brief?.task ?? entry.brief?.goal ?? '',
+            // fromTask 的交接关系，图上的虚线靠它。
+            handoffFrom: entry.handoffFrom ?? '',
             // 客户端要按「子会话 → Bot」拼头像映射：这条不发，头像就只能靠
             // identity-map 那条路由，一旦它没注册上，新会话就顶主会话的脸。
             sessionId: entry.sessionId ?? '',
@@ -489,6 +496,8 @@ export function installTeamMode(ctx, options) {
           task: {
             taskId: entry.taskId,
             bot: entry.bot,
+            title: entry.brief?.task ?? entry.brief?.goal ?? '',
+            handoffFrom: entry.handoffFrom ?? '',
             status: entry.status ?? 'running',
             grade: entry.grade ?? '',
             verdict: entry.verdict ?? '',

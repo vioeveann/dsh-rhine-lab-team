@@ -5333,44 +5333,84 @@ function createMembersPanel(React, host) {
     )
   }
 
-  /**
-   * 任务依赖图：按 chainId 取一条链，按深度从左到右排；只读，不做拖拽。
-   * 画布是辅助视图，真正的调度仍在 host 的依赖队列里。
-   */
-  function TaskGraphDialog({ tasks, onClose, p }) {
-    const byChain = new Map()
-    for (const task of tasks ?? []) {
-      const chainId = String(task.chainId ?? task.taskId ?? '')
-      if (chainId === '') continue
-      if (!byChain.has(chainId)) byChain.set(chainId, [])
-      byChain.get(chainId).push(task)
+  /** 任务流程图的状态文案：用户视角，不再出现「等你验收」。 */
+  const FLOW_STATUS = {
+    ready: { label: '已完成', color: '#B07A2A' },
+    accepted: { label: '已验收', color: '#5C8A4A' },
+    running: { label: '进行中', color: '#2F6B6B' },
+    blocked: { label: '受阻', color: '#A14032' },
+    failed: { label: '失败', color: '#A14032' },
+    rejected: { label: '已打回', color: '#A14032' },
+    cancelled: { label: '已取消', color: '#7A807A' },
+    queued: { label: '排队中', color: '#7A807A' },
+    'needs-decision': { label: '待拍板', color: '#B07A2A' },
+  }
+
+  /** 任务标题：派单正文优先，老账本没有就回落任务号。 */
+  function flowTitle(task) {
+    const raw = String(task?.title ?? task?.brief?.task ?? task?.brief?.goal ?? '').replace(/\s+/g, ' ').trim()
+    return raw === '' ? String(task?.taskId ?? '') : raw
+  }
+
+  /** 一件任务的上游关系：依赖、交接、续作。 */
+  function flowRelations(task) {
+    const out = []
+    for (const dep of Array.isArray(task?.dependsOn) ? task.dependsOn : []) {
+      const id = String(dep ?? '').trim()
+      if (id !== '') out.push({ from: id, kind: 'dep' })
     }
-    const chains = [...byChain.entries()]
-      .map(([chainId, list]) => ({ chainId, list }))
-      .sort((a, b) => Math.max(...b.list.map((t) => t.startedAt ?? 0)) - Math.max(...a.list.map((t) => t.startedAt ?? 0)))
-    const withEdges = chains.filter(({ list }) => list.some((task) => (task.dependsOn ?? []).length > 0))
-    const defaultChain = (withEdges.length > 0 ? withEdges : chains)[0]?.chainId ?? ''
-    const [selectedChain, setSelectedChain] = React.useState('')
-    const [ending, setEnding] = React.useState(false)
-    const [endNote, setEndNote] = React.useState('')
-    const activeChain = byChain.has(selectedChain) ? selectedChain : defaultChain
-    const picked = byChain.get(activeChain) ?? []
-    const ids = new Set(picked.map((task) => task.taskId))
-    const edges = []
-    for (const task of picked) {
-      for (const dep of task.dependsOn ?? []) {
-        if (ids.has(dep)) edges.push([dep, task.taskId])
+    for (const [key, kind] of [['handoffFrom', 'handoff'], ['continuesFrom', 'continue']]) {
+      const id = String(task?.[key] ?? '').trim()
+      if (id !== '') out.push({ from: id, kind })
+    }
+    return out
+  }
+
+  /**
+   * 从根任务收拢上下游闭包，按最长上游路径分层。
+   * 只画两端都在图里的边；环由「迭代到不变」自然截断。
+   */
+  function buildFlowGraph(tasks, rootId) {
+    const byId = new Map()
+    for (const task of Array.isArray(tasks) ? tasks : []) {
+      if (task && typeof task.taskId === 'string' && task.taskId !== '') byId.set(task.taskId, task)
+    }
+    if (!byId.has(rootId)) return { nodes: [], edges: [], cols: new Map() }
+    const upstream = new Map()
+    for (const [id, task] of byId) {
+      upstream.set(id, flowRelations(task).map((rel) => rel.from).filter((from) => byId.has(from)))
+    }
+    const walk = (start, next) => {
+      const seen = new Set([start])
+      const queue = [start]
+      while (queue.length > 0) {
+        const id = queue.pop()
+        for (const nx of next.get(id) ?? []) {
+          if (!seen.has(nx)) {
+            seen.add(nx)
+            queue.push(nx)
+          }
+        }
+      }
+      return seen
+    }
+    const downstream = new Map()
+    for (const [id, deps] of upstream) {
+      for (const dep of deps) {
+        if (!downstream.has(dep)) downstream.set(dep, [])
+        downstream.get(dep).push(id)
       }
     }
-    const depth = new Map(picked.map((task) => [task.taskId, 0]))
-    for (let round = 0; round < picked.length; round += 1) {
+    const ids = new Set([...walk(rootId, upstream), ...walk(rootId, downstream)])
+    const depth = new Map([...ids].map((id) => [id, 0]))
+    for (let round = 0; round < ids.size; round += 1) {
       let changed = false
-      for (const task of picked) {
-        for (const dep of task.dependsOn ?? []) {
+      for (const id of ids) {
+        for (const dep of upstream.get(id) ?? []) {
           if (!ids.has(dep)) continue
           const next = (depth.get(dep) ?? 0) + 1
-          if (next > (depth.get(task.taskId) ?? 0)) {
-            depth.set(task.taskId, next)
+          if (next > (depth.get(id) ?? 0)) {
+            depth.set(id, next)
             changed = true
           }
         }
@@ -5378,28 +5418,190 @@ function createMembersPanel(React, host) {
       if (!changed) break
     }
     const cols = new Map()
-    for (const task of picked) {
-      const d = depth.get(task.taskId) ?? 0
+    for (const id of ids) {
+      const d = depth.get(id) ?? 0
       if (!cols.has(d)) cols.set(d, [])
-      cols.get(d).push(task)
+      cols.get(d).push(byId.get(id))
     }
-    const maxDepth = Math.max(0, ...[...cols.keys()])
-    const maxRows = Math.max(1, ...[...cols.values()].map((list) => list.length))
-    const width = 80 + (maxDepth + 1) * 150
-    const height = 58 + maxRows * 54
-    const colorOf = (status) => {
-      if (status === 'accepted') return '#5C8A4A'
-      if (status === 'ready') return '#B07A2A'
-      if (status === 'blocked' || status === 'failed' || status === 'rejected') return '#A14032'
-      if (status === 'running') return '#2F6B6B'
-      return '#7A807A'
+    for (const list of cols.values()) {
+      list.sort((a, b) => (a.startedAt ?? 0) - (b.startedAt ?? 0) || String(a.taskId).localeCompare(String(b.taskId)))
     }
+    const edges = []
+    for (const id of ids) {
+      const task = byId.get(id)
+      for (const rel of flowRelations(task)) {
+        if (ids.has(rel.from)) {
+          edges.push({
+            from: rel.from,
+            to: id,
+            kind: rel.kind,
+            gate: rel.kind === 'dep' && task.dependsOnMode === 'accepted',
+          })
+        }
+      }
+    }
+    return { nodes: [...ids].map((id) => byId.get(id)), edges, cols }
+  }
+
+  const FLOW_NODE_W = 200
+  const FLOW_NODE_H = 54
+  const FLOW_GAP_X = 44
+  const FLOW_GAP_Y = 68
+
+  /** 标题按每行字数折两行，超出的最后一行用省略号；完整标题走 <title> 悬停。 */
+  function flowLines(text, perLine = 15, lines = 2) {
+    const chars = [...String(text)]
+    const out = []
+    for (let i = 0; i < lines; i += 1) {
+      const chunk = chars.slice(i * perLine, (i + 1) * perLine).join('')
+      if (chunk === '') break
+      out.push(chunk)
+    }
+    if (chars.length > perLine * lines && out.length > 0) {
+      const last = [...out[out.length - 1]]
+      last[last.length - 1] = '…'
+      out[out.length - 1] = last.join('')
+    }
+    return out
+  }
+
+  /** 把一张单根图摊成坐标。 */
+  function layoutFlowGraph(graph) {
+    const { nodes, edges, cols } = graph
+    const maxDepth = cols.size === 0 ? 0 : Math.max(...cols.keys())
+    const maxRows = Math.max(1, ...[...cols.values()].map((column) => column.length))
     const pos = new Map()
-    for (const [d, list] of cols) {
-      list.forEach((task, row) => {
-        pos.set(task.taskId, { x: 18 + d * 150, y: 18 + row * 54 })
+    for (const [d, column] of cols) {
+      column.forEach((task, row) => {
+        pos.set(task.taskId, { x: 14 + d * (FLOW_NODE_W + FLOW_GAP_X), y: 14 + row * FLOW_GAP_Y })
       })
     }
+    return { nodes, edges, pos, width: 28 + (maxDepth + 1) * (FLOW_NODE_W + FLOW_GAP_X), height: 28 + maxRows * FLOW_GAP_Y }
+  }
+
+  /** 账本里所有有连线的流程，按最近使用排序、逐条向下摊开。 */
+  function buildAllFlowGraph(tasks) {
+    const list = Array.isArray(tasks) ? tasks : []
+    const seen = new Set()
+    const comps = []
+    for (const task of list) {
+      if (seen.has(task.taskId)) continue
+      const graph = buildFlowGraph(list, task.taskId)
+      if (graph.nodes.length === 0) continue
+      for (const node of graph.nodes) seen.add(node.taskId)
+      if (graph.edges.length > 0) comps.push(graph)
+    }
+    comps.sort((a, b) => Math.max(...b.nodes.map((node) => node.startedAt ?? 0)) - Math.max(...a.nodes.map((node) => node.startedAt ?? 0)))
+    const nodes = []
+    const edges = []
+    const pos = new Map()
+    let width = 0
+    let y = 14
+    for (const comp of comps) {
+      const maxDepth = Math.max(0, ...comp.cols.keys())
+      width = Math.max(width, 28 + (maxDepth + 1) * (FLOW_NODE_W + FLOW_GAP_X))
+      let rows = 1
+      for (const [d, column] of comp.cols) {
+        column.forEach((task, row) => {
+          pos.set(task.taskId, { x: 14 + d * (FLOW_NODE_W + FLOW_GAP_X), y: y + row * FLOW_GAP_Y })
+          rows = Math.max(rows, row + 1)
+        })
+      }
+      nodes.push(...comp.nodes)
+      edges.push(...comp.edges)
+      y += rows * FLOW_GAP_Y + 10
+    }
+    return { nodes, edges, pos, width: Math.max(width, 360), height: Math.max(y + 4, 160) }
+  }
+
+  /**
+   * 任务流程图：默认把账本里所有有连线的流程逐条摊开，也可以只看当前这一条。
+   * 关系来自 dependsOn（依赖）、handoffFrom（交接）、continuesFrom（续作）。
+   */
+  function TaskGraphDialog({ tasks, onClose, p }) {
+    const list = Array.isArray(tasks) ? tasks : []
+    const sorted = [...list].sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0))
+    const [rootId, setRootId] = React.useState('')
+    const [mode, setMode] = React.useState('all')
+    const [ending, setEnding] = React.useState(false)
+    const [endNote, setEndNote] = React.useState('')
+    const present = new Set(list.map((task) => task.taskId))
+    const activeRoot = rootId !== '' && present.has(rootId) ? rootId : sorted[0]?.taskId ?? ''
+    const graph = mode === 'all' ? buildAllFlowGraph(list) : layoutFlowGraph(buildFlowGraph(list, activeRoot))
+    const { nodes, edges, pos, width, height } = graph
+    const root = list.find((task) => task.taskId === activeRoot)
+    const nodeW = FLOW_NODE_W
+    const nodeH = FLOW_NODE_H
+    const colorOf = (task) => (FLOW_STATUS[task.status] ?? { label: task.status || '未知', color: '#7A807A' }).color
+    const clip = (text, max) => {
+      const chars = [...String(text)]
+      return chars.length > max ? `${chars.slice(0, max).join('')}…` : String(text)
+    }
+    const pillStyle = (on) => ({
+      fontSize: 10,
+      padding: '3px 8px',
+      borderRadius: 5,
+      border: `1px solid ${on ? '#B07A2A' : '#E4DCC9'}`,
+      background: on ? '#FFF3D6' : '#FFFDF7',
+      color: on ? '#8A5A1A' : '#7A807A',
+      cursor: 'pointer',
+    })
+    const panelRef = React.useRef(null)
+    // null = 初始居中态；开始拖拽后固定到 left/top + width/height。
+    const [box, setBox] = React.useState(null)
+    const startResize = (dir) => (event) => {
+      if (event.button !== 0) return
+      event.preventDefault()
+      event.stopPropagation()
+      const node = panelRef.current
+      if (!node) return
+      const rect = node.getBoundingClientRect()
+      const origin = { left: rect.left, top: rect.top, width: rect.width, height: rect.height }
+      setBox(origin)
+      const startX = event.clientX
+      const startY = event.clientY
+      const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
+      const onMove = (move) => {
+        const dx = move.clientX - startX
+        const dy = move.clientY - startY
+        let left = origin.left
+        let top = origin.top
+        let width = origin.width
+        let height = origin.height
+        if (dir.includes('e')) width = origin.width + dx
+        if (dir.includes('w')) {
+          width = origin.width - dx
+          left = origin.left + dx
+        }
+        if (dir.includes('s')) height = origin.height + dy
+        if (dir.includes('n')) {
+          height = origin.height - dy
+          top = origin.top + dy
+        }
+        width = clamp(width, 380, window.innerWidth - 12)
+        height = clamp(height, 280, window.innerHeight - 12)
+        if (dir.includes('w')) left = clamp(left, 6, window.innerWidth - width - 6)
+        if (dir.includes('n')) top = clamp(top, 6, window.innerHeight - height - 6)
+        setBox({ left, top, width, height })
+      }
+      const onUp = () => {
+        window.removeEventListener('mousemove', onMove)
+        window.removeEventListener('mouseup', onUp)
+      }
+      window.addEventListener('mousemove', onMove)
+      window.addEventListener('mouseup', onUp)
+    }
+    // 八向拖拽手柄：四条边 + 四个角，鼠标放上去就能拉伸。
+    const resizeHandles = [
+      { dir: 'n', style: { top: -3, left: 12, right: 12, height: 8, cursor: 'ns-resize' } },
+      { dir: 's', style: { bottom: -3, left: 12, right: 12, height: 8, cursor: 'ns-resize' } },
+      { dir: 'e', style: { right: -3, top: 12, bottom: 12, width: 8, cursor: 'ew-resize' } },
+      { dir: 'w', style: { left: -3, top: 12, bottom: 12, width: 8, cursor: 'ew-resize' } },
+      { dir: 'ne', style: { top: -4, right: -4, width: 12, height: 12, cursor: 'nesw-resize' } },
+      { dir: 'nw', style: { top: -4, left: -4, width: 12, height: 12, cursor: 'nwse-resize' } },
+      { dir: 'se', style: { bottom: -4, right: -4, width: 14, height: 14, cursor: 'nwse-resize' } },
+      { dir: 'sw', style: { bottom: -4, left: -4, width: 12, height: 12, cursor: 'nesw-resize' } },
+    ]
     return h(
       'div',
       {
@@ -5417,23 +5619,33 @@ function createMembersPanel(React, host) {
       h(
         'div',
         {
+          ref: panelRef,
           onClick: (event) => event.stopPropagation(),
           style: {
-            width: 'min(92vw, 560px)',
-            maxHeight: '82vh',
-            overflow: 'auto',
+            position: box ? 'fixed' : 'relative',
+            left: box?.left,
+            top: box?.top,
+            width: box?.width ?? 'min(96vw, 1100px)',
+            height: box?.height,
+            maxWidth: box ? 'none' : '96vw',
+            maxHeight: box ? 'none' : '88vh',
+            minWidth: 380,
+            minHeight: 280,
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
             background: '#F6F1E5',
             border: '1px solid #E4DCC9',
             borderRadius: 12,
-            padding: 14,
             boxShadow: '0 18px 50px rgba(0,0,0,0.22)',
           },
         },
+        h('div', { style: { flex: 1, overflow: 'auto', padding: 14, minHeight: 0 } },
         h(
           'div',
-          { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
-          h('strong', { style: { fontSize: 13, color: '#292923' } }, '任务依赖图'),
-          h('span', { style: { fontSize: 10, color: p.faint } }, chains.length ? `${chains.length} 条链` : '还没有任务'),
+          { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 } },
+          h('strong', { style: { fontSize: 13, color: '#292923' } }, '任务流程'),
+          h('span', { style: { fontSize: 10, color: p.faint } }, sorted.length === 0 ? '还没有任务' : `${nodes.length} 件 · ${edges.length} 条关系 · 账本 ${sorted.length} 件`),
           h('button', {
             type: 'button',
             onClick: onClose,
@@ -5443,18 +5655,24 @@ function createMembersPanel(React, host) {
         h(
           'div',
           { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
-          chains.length > 1
+          h('button', { type: 'button', onClick: () => setMode('all'), style: pillStyle(mode === 'all') }, '全部流程'),
+          h('button', { type: 'button', onClick: () => setMode('single'), style: pillStyle(mode === 'single') }, '只看这条'),
+          sorted.length > 0
             ? h(
                 'select',
                 {
-                  value: activeChain,
-                  onChange: (event) => setSelectedChain(event.currentTarget.value),
-                  style: { fontSize: 10, padding: '3px 5px', border: '1px solid #E4DCC9', borderRadius: 5, background: '#FFFDF7', color: '#292923', maxWidth: 260 },
+                  value: activeRoot,
+                  onChange: (event) => {
+                    setRootId(event.currentTarget.value)
+                    setMode('single')
+                  },
+                  title: '换一个任务当根，往上下游展开',
+                  style: { fontSize: 10, padding: '3px 5px', border: '1px solid #E4DCC9', borderRadius: 5, background: '#FFFDF7', color: '#292923', maxWidth: 280 },
                 },
-                chains.map(({ chainId, list }) => h('option', { key: chainId, value: chainId }, `${chainId} · ${list.length} 件`)),
+                sorted.map((task) => h('option', { key: task.taskId, value: task.taskId }, `${task.bot ?? '?'} · ${clip(flowTitle(task), 20)}`)),
               )
             : null,
-          picked.length > 0
+          root
             ? h('button', {
                 type: 'button',
                 disabled: ending,
@@ -5465,7 +5683,7 @@ function createMembersPanel(React, host) {
                     const response = await fetch('/dsh-team/cancel', {
                       method: 'POST',
                       headers: { 'content-type': 'application/json' },
-                      body: JSON.stringify({ taskId: picked[0].taskId, chain: true }),
+                      body: JSON.stringify({ taskId: root.taskId, chain: true }),
                     })
                     const data = await response.json()
                     if (data.ok) {
@@ -5480,57 +5698,71 @@ function createMembersPanel(React, host) {
                   }
                 },
                 style: { fontSize: 10, padding: '3px 8px', border: '1px solid #D8B7A8', borderRadius: 5, background: '#FBEEE7', color: '#A14032', cursor: ending ? 'wait' : 'pointer' },
-              }, ending ? '中止中…' : '中止整链')
+              }, ending ? '中止中…' : '中止这条链')
             : null,
           endNote ? h('span', { style: { fontSize: 10, color: '#A14032' } }, endNote) : null,
         ),
-        picked.length === 0
+        nodes.length === 0
           ? h('div', { style: { padding: '24px 8px', fontSize: 11, color: p.faint } }, '还没有可画的任务。先派一件活。')
           : h(
-              'svg',
-              { width: '100%', viewBox: `0 0 ${width} ${height}`, style: { display: 'block' } },
+              'div',
+              { style: { overflowX: 'auto' } },
               h(
-                'defs',
-                null,
-                h('marker', {
-                  id: 'dsh-team-arrow',
-                  markerWidth: 8,
-                  markerHeight: 8,
-                  refX: 7,
-                  refY: 4,
-                  orient: 'auto',
-                }, h('path', { d: 'M0 0 L8 4 L0 8 z', fill: 'rgba(41,41,35,0.35)' })),
+                'svg',
+                { width, height, viewBox: `0 0 ${width} ${height}`, style: { display: 'block', minWidth: width } },
+                h(
+                  'defs',
+                  null,
+                  h('marker', {
+                    id: 'dsh-team-arrow',
+                    markerWidth: 8,
+                    markerHeight: 8,
+                    refX: 7,
+                    refY: 4,
+                    orient: 'auto',
+                  }, h('path', { d: 'M0 0 L8 4 L0 8 z', fill: 'rgba(41,41,35,0.35)' })),
+                ),
+                edges.map((edge) => {
+                  const a = pos.get(edge.from)
+                  const b = pos.get(edge.to)
+                  if (!a || !b) return null
+                  const stroke = edge.kind === 'dep' ? (edge.gate ? '#C08A3A' : '#8A7A5A') : '#6E8E7A'
+                  return h('line', {
+                    key: `e-${edge.from}-${edge.to}-${edge.kind}`,
+                    x1: a.x + nodeW,
+                    y1: a.y + nodeH / 2,
+                    x2: b.x - 3,
+                    y2: b.y + nodeH / 2,
+                    stroke,
+                    strokeWidth: 1.3,
+                    strokeDasharray: edge.kind === 'dep' ? undefined : '5 4',
+                    markerEnd: 'url(#dsh-team-arrow)',
+                  })
+                }),
+                nodes.map((task) => {
+                  const at = pos.get(task.taskId) ?? { x: 14, y: 14 }
+                  const status = FLOW_STATUS[task.status] ?? { label: task.status || '未知', color: '#7A807A' }
+                  const active = task.taskId === activeRoot
+                  const lines = flowLines(flowTitle(task), 15, 2)
+                  return h(
+                    'g',
+                    { key: task.taskId, transform: `translate(${at.x},${at.y})`, style: { cursor: 'pointer' }, onClick: () => { setRootId(task.taskId); setMode('single') } },
+                    h('rect', { width: nodeW, height: nodeH, rx: 8, fill: active ? '#FFF3D6' : '#FFFDF7', stroke: status.color, strokeWidth: active ? 2 : 1.2 }),
+                    h('text', { x: 10, y: 18, fontSize: 10.5, fill: '#292923', fontFamily: 'inherit' }, lines[0] ?? ''),
+                    lines[1] ? h('text', { x: 10, y: 32, fontSize: 10.5, fill: '#292923', fontFamily: 'inherit' }, lines[1]) : null,
+                    h('text', { x: 10, y: 46, fontSize: 9, fill: '#7A807A', fontFamily: 'inherit' }, `@${task.bot ?? '?'} · ${status.label}`),
+                    h('title', null, `${flowTitle(task)}（${task.taskId}）`),
+                  )
+                }),
               ),
-              edges.map(([from, to]) => {
-                const a = pos.get(from)
-                const b = pos.get(to)
-                if (!a || !b) return null
-                return h('line', {
-                  key: `e-${from}-${to}`,
-                  x1: a.x + 122,
-                  y1: a.y + 18,
-                  x2: b.x - 2,
-                  y2: b.y + 18,
-                  stroke: 'rgba(41,41,35,0.28)',
-                  strokeWidth: 1.2,
-                  markerEnd: 'url(#dsh-team-arrow)',
-                })
-              }),
-              picked.map((task) => {
-                const at = pos.get(task.taskId) ?? { x: 18, y: 18 }
-                const label = String(task.bot ?? '').slice(0, 10)
-                const shortId = String(task.taskId ?? '').replace(/^t-/, '').slice(0, 8)
-                const status = String(task.status ?? '')
-                return h(
-                  'g',
-                  { key: task.taskId, transform: `translate(${at.x},${at.y})` },
-                  h('rect', { width: 122, height: 34, rx: 7, fill: '#FFFDF7', stroke: colorOf(status), strokeWidth: 1.2 }),
-                  h('text', { x: 8, y: 14, fontSize: 9, fill: '#292923', fontFamily: 'inherit' }, `${label} ${shortId}`),
-                  h('text', { x: 8, y: 26, fontSize: 8, fill: colorOf(status), fontFamily: 'inherit' }, status || 'queued'),
-                )
-              }),
             ),
-        h('div', { style: { marginTop: 8, fontSize: 9.5, lineHeight: 1.5, color: p.faint } }, '箭头表示依赖：左边先跑，右边等它。验收门任务在上游通过后才放行。'),
+        h('div', { style: { marginTop: 8, fontSize: 9.5, lineHeight: 1.5, color: p.faint } }, nodes.length === 0 ? '账本里还没有带上下游关系的任务。派活时加 dependsOn 或 fromTask，这里就会连成流程。' : mode === 'all' ? '实线=依赖 · 虚线=交接/续作 · 琥珀=验收后放行 · 点方框聚焦一条流程' : nodes.length <= 1 && edges.length === 0 ? '这件任务还没有上下游（派活时没加 dependsOn / fromTask），所以只有一个框；换一个根任务看看别的流程。' : '实线=依赖 · 虚线=交接/续作 · 琥珀=验收后放行 · 点击方框换根'),
+        ),
+        resizeHandles.map((handle) => h('div', {
+          key: `resize-${handle.dir}`,
+          onMouseDown: startResize(handle.dir),
+          style: { position: 'absolute', zIndex: 5, ...handle.style },
+        })),
       ),
     )
   }
@@ -5684,12 +5916,12 @@ function createMembersPanel(React, host) {
 
     // 任务看板：打开时拉全量账本，并按状态筛。
     React.useEffect(() => {
-      // 看板和依赖图都要全量账本；只开依赖图时也得拉，否则 allTasks 一直是空的。
+      // 看板和流程图都要全量账本；只开流程图时也得拉，否则 allTasks 一直是空的。
       if (!boardOpen && !graphOpen) return undefined
       let alive = true
       const tick = async () => {
         try {
-          const response = await fetch('/dsh-team/tasks?sessionId=unknown')
+          const response = await fetch('/dsh-team/tasks?sessionId=unknown&limit=200')
           const data = await response.json()
           if (alive && Array.isArray(data?.tasks)) setAllTasks(data.tasks)
         } catch {
@@ -6544,7 +6776,7 @@ function createMembersPanel(React, host) {
             cursor: 'pointer',
           },
         },
-        '依赖图',
+        '流程图',
       ),
       boardOpen
         ? h(

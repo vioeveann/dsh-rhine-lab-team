@@ -62,6 +62,7 @@ dsh plugin add https://github.com/vioeveann/dsh-rhine-lab-team
 - **续做** `continueFrom`：同一件成果的改 / 补 / 优化接回原会话，不新开；和上一件无关的新活照常新开
 - **批量派活** `team_dispatch_many`：一次交多件活，可声明依赖；互不依赖的按并发上限并行，全部回来再汇总
 - **任务依赖**：`dependsOn` 让一件活等上游跑完再开；上游失败/打回，下游直接记 `blocked`，不会 spawn
+- **任务流程**：从任意一件任务往上下游展开，按深度分层画节点和箭头——依赖实线、交接/续作虚线、验收门琥珀色，点方框换根，一眼看清一条活从谁到谁
 - **计划预览** `team_plan`：只出成员、任务单和预估耗时/token，不 spawn、不花 token，确认后再派
 - **交接**：`fromTask` 把上一件的产物复制到新任务目录，一个 Bot 的活直接交给下一个
 - **验收** `team_review`：通过 / 打回（打回必须写理由），可附核对依据 `evidence`；有交付物的任务默认自动建审计任务，审计 accepted 前不能直接验收（显式 `review: false` 可跳过）；首次交付完整审，返工只审改动和上一轮意见，纯内部小文件不触发自动审计；一件活只验收一次，改判走 `team_user_feedback`
@@ -96,7 +97,7 @@ dsh plugin add https://github.com/vioeveann/dsh-rhine-lab-team
 - **成员组**：橙色锤子建组；每个组卡片最右边的锤子在组下面展开团队设置（同一个编辑器），顶部多一行「这个组」可以改名或删掉它
 - **界面**：成员面板（分组折叠、卡片扳手改成员、组内招募、点头像进私聊、点卡片进工作聊天、未读红点、任务详情、成长与晋升、橙色锤子进团队设置）、皮肤 classic / aurora
 - **子会话身份**：依赖 `dsh-avatar-frame`（声明为 `latest`，npm 上需 ≥ 0.15）时显示 Bot 自己的头像和 ID，点它进设置，语音关闭
-- **测试**：372 条（`npm test`）+ 2 条浏览器冒烟测试（`test/e2e`）
+- **测试**：387 条（`npm test`）+ 2 条浏览器冒烟测试（`test/e2e`）
 
 ## 任务依赖
 
@@ -108,7 +109,7 @@ dsh plugin add https://github.com/vioeveann/dsh-rhine-lab-team
 - 上游 `failed` / `rejected` / `timeout` / `blocked`，下游记 `blocked`，原因写进账本和任务详情，不会拉起子会话。
 - 批量可加 `chainTimeoutSec`，整条链超时后没开始的任务直接 `blocked`；`team_cancel` 传 `chain: true` 可整链中止。
 - 排队等依赖的任务不占并发名额；DSH 重启时没开始的 `queued` 会自动恢复，跑到一半的标 `interrupted`，在任务详情点「恢复整链」按原单续跑或重派。
-- 面板「最近任务」右侧有「依赖图」，按链画出节点和箭头，只读。
+- 面板「最近任务」右侧有「流程图」：默认把账本里所有有依赖/交接关系的流程逐条摊开，也可以切「只看这条」以某个任务为根往上下游展开；节点写任务标题，点方框聚焦，只读。
 
 ## 成员信箱
 

@@ -1779,6 +1779,8 @@ export function registerTeamTools(ctx, options) {
       dependsOn,
       dependsOnMode: extra.dependsOnMode ?? 'done',
       chainId: extra.chainId ?? taskId,
+      // 交接关系也要落账：任务流程图靠它把前后两件连起来。
+      handoffFrom: extra.handoffFrom ?? '',
       blockedBy: reason,
       note: reason,
       brief,
@@ -2120,6 +2122,7 @@ export function registerTeamTools(ctx, options) {
           dependsOn,
           dependsOnMode,
           chainId,
+          handoffFrom: String(args?.fromTask ?? '').trim(),
           review: wantsReview(bot, args),
           reviewOf: String(args?.__reviewOf ?? '').trim() || null,
           model: typeof bot.model === 'string' ? bot.model : '',
@@ -2133,6 +2136,7 @@ export function registerTeamTools(ctx, options) {
           markBlocked(taskId, bot.id, parentSessionForLimit, queuedBrief, dependsOn, ready.reason, {
             dependsOnMode,
             chainId,
+            handoffFrom: String(args?.fromTask ?? '').trim(),
           })
           return JSON.stringify({
             status: 'blocked',
@@ -2211,6 +2215,7 @@ export function registerTeamTools(ctx, options) {
         dependsOn,
         dependsOnMode,
         chainId,
+        handoffFrom: fromTask,
         review: wantsReview(bot, args),
         reviewOf: String(args?.__reviewOf ?? '').trim() || null,
         // 面板要能看出这次实际用的是哪个模型（空 = 跟随默认）。
