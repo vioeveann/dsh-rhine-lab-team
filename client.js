@@ -64,6 +64,8 @@ window.__ModuleLoader__.load({
 
     /** member 卡片要的名字 / 头像 / 等级：来自名册，缓存 8 秒。 */
     const memberInfo = { at: 0, byId: new Map() }
+    // 并发请求共用同一次拉取：原来先写 at 再 await，后到的卡会拿到空缓存。
+    let memberInfoLoading = null
 
     /**
      * 取一个成员的名册信息；拿不到就返回 null，卡片退回围栏里的字段。
@@ -71,17 +73,24 @@ window.__ModuleLoader__.load({
      */
     async function loadMemberInfo(id) {
       if (Date.now() - memberInfo.at > 8000) {
-        memberInfo.at = Date.now()
-        try {
-          const response = await fetch('/dsh-team/roster')
-          const data = await response.json()
-          memberInfo.byId.clear()
-          for (const member of data?.members ?? []) {
-            if (member?.id) memberInfo.byId.set(member.id, member)
-          }
-        } catch {
-          // 保留旧缓存：离线时卡片还能显示上次的名字。
+        if (!memberInfoLoading) {
+          memberInfoLoading = (async () => {
+            try {
+              const response = await fetch('/dsh-team/roster')
+              const data = await response.json()
+              memberInfo.byId.clear()
+              for (const member of data?.members ?? []) {
+                if (member?.id) memberInfo.byId.set(member.id, member)
+              }
+              memberInfo.at = Date.now()
+            } catch {
+              // 保留旧缓存：离线时卡片还能显示上次的名字。
+            } finally {
+              memberInfoLoading = null
+            }
+          })()
         }
+        await memberInfoLoading
       }
       return memberInfo.byId.get(id) ?? null
     }
@@ -180,8 +189,6 @@ window.__ModuleLoader__.load({
       const pill = document.createElement('span')
       pill.dataset.role = 'status'
       pill.textContent = statusLabel
-      // 待验收是秘书的事，不给用户看这个章，免得误以为要自己点。
-      if (status === 'ready') pill.style.display = 'none'
       pill.style.cssText = [
         `color:${toneOf(status)}`,
         `border:1px solid ${toneOf(status)}`,
@@ -191,6 +198,8 @@ window.__ModuleLoader__.load({
         'line-height:1.6',
         'flex:0 0 auto',
         'background:rgba(255,255,255,.5)',
+        // 待验收是秘书的事，不给用户看这个章，免得误以为要自己点。
+        ...(status === 'ready' ? ['display:none'] : []),
       ].join(';')
 
       const close = document.createElement('button')
@@ -2514,27 +2523,6 @@ function createMembersPanel(React, host) {
       void reload()
     }, [reload])
 
-    React.useEffect(() => {
-      let alive = true
-      void (async () => {
-        try {
-          const [knowledge, user] = await Promise.all([
-          ])
-          if (alive) {
-            setTeamFiles({
-              knowledge: knowledge?.text ?? '',
-              user: user?.text ?? '',
-            })
-          }
-        } catch {
-          // 读不到就先留空。
-        }
-      })()
-      return () => {
-        alive = false
-      }
-    }, [])
-
     /** 有没有「当前组」：从组卡片展开时是有的；新建面板要等这一屏里建成组之后。 */
     const hasGroup = Boolean(group || createdGroup)
 
@@ -3178,6 +3166,8 @@ function createMembersPanel(React, host) {
     const [bgFile, setBgFile] = React.useState(null)
     const [note, setNote] = React.useState("")
     const [busy, setBusy] = React.useState(false)
+    // 名册/模型/分组任一读失败时给一个重试出口，别让面板永远停在「读取中…」。
+    const [retryTick, setRetryTick] = React.useState(0)
     /** 人设只认 memory/soul.txt：只给预览 + 「编辑人设」打开文件。 */
     const [persona, setPersona] = React.useState({ text: "", path: "", note: "" })
     /** 自建组列表：成员可以挪进任何一个。 */
@@ -3246,42 +3236,42 @@ function createMembersPanel(React, host) {
       void (async () => {
         try {
           const [bots, models, groups] = await Promise.all([
-            fetch("/dsh-team/bots").then((r) => r.json()),
-            fetch("/dsh-team/models").then((r) => r.json()),
-            fetch("/dsh-team/groups").then((r) => r.json()).catch(() => ({})),
+            fetch("/dsh-team/bots").then((r) => r.json()).catch(() => null),
+            fetch("/dsh-team/models").then((r) => r.json()).catch(() => null),
+            fetch("/dsh-team/groups").then((r) => r.json()).catch(() => null),
           ])
           if (!alive) return
           if (Array.isArray(groups?.groups)) setGroupList(groups.groups)
-          const bot = (bots?.bots ?? []).find((entry) => entry.id === member.id)
-          if (bot) {
-            setForm({
-              id: bot.id,
-              name: bot.name ?? "",
-              role: bot.role ?? "",
-              model: bot.model ?? "",
-              reasoningEffort: bot.reasoningEffort ?? "",
-              note: bot.note ?? "",
-              group: bot.group ?? "",
-              stars: Number(bot.stars) || 0,
-              bgOpacity: Number.isFinite(bot.bgOpacity) ? bot.bgOpacity : 1,
-              fontWeight: Number.isFinite(bot.fontWeight) ? bot.fontWeight : 400,
-              agentTeam: bot.agentTeam === true,
-              allow: (bot.capability?.tools?.allow ?? []).join(", "),
-              deny: (bot.capability?.tools?.deny ?? []).join(", "),
-            })
-            void loadPersona(bot.id)
-          } else {
-            setNote("读不到这个 Bot 的定义")
-          }
           if (Array.isArray(models?.groups)) setModelGroups(models.groups)
+          const bot = (bots?.bots ?? []).find((entry) => entry.id === member.id)
+          if (!bot) {
+            setNote(bots === null ? "读不到名册，点「重试」" : "读不到这个 Bot 的定义")
+            return
+          }
+          setForm({
+            id: bot.id,
+            name: bot.name ?? "",
+            role: bot.role ?? "",
+            model: bot.model ?? "",
+            reasoningEffort: bot.reasoningEffort ?? "",
+            note: bot.note ?? "",
+            group: bot.group ?? "",
+            stars: Number(bot.stars) || 0,
+            bgOpacity: Number.isFinite(bot.bgOpacity) ? bot.bgOpacity : 1,
+            fontWeight: Number.isFinite(bot.fontWeight) ? bot.fontWeight : 400,
+            agentTeam: bot.agentTeam === true,
+            allow: (bot.capability?.tools?.allow ?? []).join(", "),
+            deny: (bot.capability?.tools?.deny ?? []).join(", "),
+          })
+          void loadPersona(bot.id)
         } catch {
-          if (alive) setNote("读取失败")
+          if (alive) setNote("读取失败，点「重试」")
         }
       })()
       return () => {
         alive = false
       }
-    }, [member.id])
+    }, [member.id, retryTick])
 
     /** 裁切结果直接上传（1500×300 的 JPEG）。 */
     const uploadBackground = async (dataUrl) => {
@@ -3309,17 +3299,23 @@ function createMembersPanel(React, host) {
 
     // 拖滑杆时先本地反馈，停 250ms 再落盘，避免每格都发一次请求。
     const bgTimer = React.useRef(null)
+    // 定时器闭包会捕获旧 form：落盘时读最新的，别把刚改的名字/职责写回旧值。
+    const formRef = React.useRef(form)
+    React.useEffect(() => {
+      formRef.current = form
+    }, [form])
     const scheduleBgOpacity = (value) => {
       if (bgTimer.current) clearTimeout(bgTimer.current)
       bgTimer.current = setTimeout(async () => {
+        const current = formRef.current ?? form
         try {
           await fetch("/dsh-team/bots", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               id: member.id,
-              name: form.name,
-              role: form.role,
+              name: current.name,
+              role: current.role,
               bgOpacity: value,
             }),
           })
@@ -3336,14 +3332,15 @@ function createMembersPanel(React, host) {
     const scheduleBotPatch = (patch) => {
       if (patchTimer.current) clearTimeout(patchTimer.current)
       patchTimer.current = setTimeout(async () => {
+        const current = formRef.current ?? form
         try {
           await fetch("/dsh-team/bots", {
             method: "POST",
             headers: { "content-type": "application/json" },
             body: JSON.stringify({
               id: member.id,
-              name: form.name,
-              role: form.role,
+              name: current.name,
+              role: current.role,
               ...patch,
             }),
           })
@@ -3452,8 +3449,16 @@ function createMembersPanel(React, host) {
     if (!form) {
       return h(
         "div",
-        { style: { padding: "8px 9px", background: RECRUIT_LIGHT.bg, fontSize: 10, color: RECRUIT_LIGHT.muted } },
-        note || "读取中…",
+        { style: { padding: "8px 9px", background: RECRUIT_LIGHT.bg, fontSize: 10, color: RECRUIT_LIGHT.muted, display: "flex", alignItems: "center", gap: 8 } },
+        h("span", null, note || "读取中…"),
+        h("button", {
+          type: "button",
+          onClick: () => {
+            setNote("重新读取中…")
+            setRetryTick((tick) => tick + 1)
+          },
+          style: { padding: "1px 6px", fontSize: 10, color: RECRUIT_LIGHT.text, background: "transparent", border: `1px solid ${RECRUIT_LIGHT.line}`, borderRadius: 3, cursor: "pointer" },
+        }, "重试"),
       )
     }
 
@@ -5105,15 +5110,21 @@ function createMembersPanel(React, host) {
     const [text, setText] = React.useState('')
     const [status, setStatus] = React.useState('')
     const [busy, setBusy] = React.useState(false)
+    // 切换文件时只认最后一次请求的结果；先发后到的旧结果不能覆盖新文件的内容。
+    // 用 useState 托管一个可变盒子，避免依赖宿主 React 是否暴露 useRef。
+    const [loadSeq] = React.useState(() => ({ current: 0 }))
 
     const load = React.useCallback(async (name) => {
+      const seq = ++loadSeq.current
       setStatus('读取中…')
       try {
         const response = await fetch(`/dsh-team/team-memory?file=${encodeURIComponent(name)}`)
         const data = await response.json()
+        if (seq !== loadSeq.current) return
         setText(typeof data?.text === 'string' ? data.text : '')
         setStatus(data?.ok ? '' : (data?.error ?? '读取失败'))
       } catch (error) {
+        if (seq !== loadSeq.current) return
         setStatus(`读取失败：${error?.message ?? error}`)
       }
     }, [])
@@ -5123,6 +5134,8 @@ function createMembersPanel(React, host) {
     }, [file, load])
 
     const save = async () => {
+      // 还在读文件时正文还不属于当前页签，这时保存会把上一个文件的字写进新文件。
+      if (busy || status === '读取中…') return
       setBusy(true)
       setStatus('保存中…')
       try {

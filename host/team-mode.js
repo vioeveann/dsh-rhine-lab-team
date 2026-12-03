@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process'
 import { BUILTIN_BOTS, listRemovedBuiltins, rememberRemovedBuiltin, restoreBuiltinBot } from './builtin-bots.js'
 import { clearBackground, deleteBot, findAvatar, findBackground, loadBots, normalizeBot, renameBot, saveAvatar, saveBackground, saveBot, soulTemplate, stripSoulPlaceholder } from './bots.js'
 import { listSnapshots } from './memory.js'
-import { blankPrivateState, readPrivateState } from './private-chat.js'
+import { blankPrivateState, readPrivateState, writePrivateState } from './private-chat.js'
 import { addActionBot, botsForSession, explicitTeamBots, loadTeams, saveTeams, setSessionTeam } from './teams.js'
 import { createGroup, groupOf, loadGroups, normalizeGroups, removeGroup, renameGroup, saveGroups } from './groups.js'
 import { join } from 'node:path'
@@ -1618,7 +1618,58 @@ export function installTeamMode(ctx, options) {
       try {
         const body = JSON.parse((await readBody(req)) || '{}')
         const result = await renameBot(root, body.from, body.to)
-        if (result.ok) broadcast({ type: 'roster' })
+        if (result.ok) {
+          const fromId = String(body.from ?? '').trim()
+          const toId = String(body.to ?? '').trim().toLowerCase()
+          if (fromId !== '' && toId !== '' && fromId !== toId) {
+            // 改名不只搬 JSON：行动组、私聊入口、账本、信箱里都记着旧 id，
+            // 不跟着走就会出现「人还在、组里没了」「私聊点不开」。
+            try {
+              let ledgerChanged = false
+              for (const row of tasks?.values?.() ?? []) {
+                if (row.bot === fromId) {
+                  row.bot = toId
+                  ledgerChanged = true
+                }
+              }
+              if (ledgerChanged) await persistTasks?.()
+            } catch (error) {
+              void debug({ event: 'rename-ledger', ok: false, error: String(error?.message ?? error) })
+            }
+            try {
+              const teams = await loadTeams(root)
+              let changed = false
+              for (const ids of Object.values(teams?.sessions ?? {})) {
+                if (!Array.isArray(ids)) continue
+                const index = ids.indexOf(fromId)
+                if (index >= 0) {
+                  ids[index] = toId
+                  changed = true
+                }
+              }
+              if (changed) await saveTeams(root, teams)
+            } catch (error) {
+              void debug({ event: 'rename-teams', ok: false, error: String(error?.message ?? error) })
+            }
+            try {
+              const priv = await readPrivateState(root)
+              const entry = priv?.bots?.[fromId]
+              if (entry) {
+                priv.bots[toId] = { ...entry }
+                delete priv.bots[fromId]
+                await writePrivateState(root, priv)
+              }
+            } catch (error) {
+              void debug({ event: 'rename-private', ok: false, error: String(error?.message ?? error) })
+            }
+            try {
+              await mailbox?.renamePeer?.(fromId, toId)
+            } catch (error) {
+              void debug({ event: 'rename-mailbox', ok: false, error: String(error?.message ?? error) })
+            }
+          }
+          broadcast({ type: 'roster' })
+        }
         void debug({ event: 'bot-renamed', from: body.from, to: body.to, ok: result.ok })
         json(res, result.ok ? 200 : 400, result)
       } catch (error) {
@@ -1644,7 +1695,18 @@ export function installTeamMode(ctx, options) {
           return
         }
         const bytes = await readFile(found.path)
-        res.writeHead(200, { 'content-type': found.type, 'cache-control': 'no-cache' })
+        const svg = String(found.type).includes('svg')
+        res.writeHead(200, {
+          'content-type': found.type,
+          'cache-control': 'no-cache',
+          // SVG 里可以带脚本：直接导航到头像/背景 URL 时靠 CSP sandbox 压住执行。
+          ...(svg
+            ? {
+                'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                'x-content-type-options': 'nosniff',
+              }
+            : {}),
+        })
         res.end(bytes)
         return
       }
@@ -1686,7 +1748,18 @@ export function installTeamMode(ctx, options) {
           return
         }
         const bytes = await readFile(found.path)
-        res.writeHead(200, { 'content-type': found.type, 'cache-control': 'no-cache' })
+        const svg = String(found.type).includes('svg')
+        res.writeHead(200, {
+          'content-type': found.type,
+          'cache-control': 'no-cache',
+          // SVG 里可以带脚本：直接导航到头像/背景 URL 时靠 CSP sandbox 压住执行。
+          ...(svg
+            ? {
+                'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+                'x-content-type-options': 'nosniff',
+              }
+            : {}),
+        })
         res.end(bytes)
         return
       }
@@ -1803,9 +1876,10 @@ export function installTeamMode(ctx, options) {
  */
 export async function readRoster(options) {
   const { root, tasks, sessionId, mailbox } = options
-  let files = []
+  // 名册走 loadBots：它带成长签名校验，手改 JSON 的假等级不会直接显示出来。
+  let bots = []
   try {
-    files = (await readdir(join(root, 'bots'))).filter((name) => name.endsWith('.json'))
+    bots = await loadBots(root)
   } catch {
     return []
   }
@@ -1859,13 +1933,7 @@ export async function readRoster(options) {
   } catch {
     unread = {}
   }
-  for (const file of files) {
-    let bot
-    try {
-      bot = JSON.parse(await readFile(join(root, 'bots', file), 'utf8'))
-    } catch {
-      continue
-    }
+  for (const bot of bots) {
     const running = live.get(bot.id) ?? []
     // 账本里的 running 只在派活那一次调用没被打断时才可靠；被打断时账本被提前收成
     // ready，子会话却还在跑，面板就会误显示「待命」。所以再看一眼子会话自己报的状态。

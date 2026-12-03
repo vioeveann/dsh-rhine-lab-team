@@ -10,7 +10,7 @@
  * This module is imported with a cache-busting query by `index.js`, so editing
  * it and toggling the bundle is enough to pick up a change.
  */
-import { appendFile, mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createWorkspaceGuard } from './guard.js'
@@ -158,19 +158,47 @@ async function claimInstance() {
 }
 
 /** Persist the task ledger so a reload keeps the books. */
+let persistChain = Promise.resolve()
 async function persistTasks() {
-  try {
-    await mkdir(join(ROOT, '.state'), { recursive: true })
-    await writeFile(TASKS_FILE, JSON.stringify([...tasks.values()], null, 2), 'utf8')
-  } catch {
-    // A failed write must not break dispatch.
-  }
+  // 串行 + 临时文件改名：两次写并发时不能把几十 KB 的账本写成半截。
+  persistChain = persistChain.then(async () => {
+    try {
+      await mkdir(join(ROOT, '.state'), { recursive: true })
+      const tmp = `${TASKS_FILE}.${process.pid}.${Date.now()}.tmp`
+      await writeFile(tmp, JSON.stringify([...tasks.values()], null, 2), 'utf8')
+      await rename(tmp, TASKS_FILE)
+    } catch {
+      // A failed write must not break dispatch.
+    }
+  })
+  return persistChain
 }
 
 /** Load the ledger written by a previous process. */
 async function loadTasks() {
+  let raw
   try {
-    const rows = JSON.parse(await readFile(TASKS_FILE, 'utf8'))
+    raw = await readFile(TASKS_FILE, 'utf8')
+  } catch (error) {
+    // 还没有账本 = 第一个进程；其它读错误也不能把旧账当空账静默盖掉。
+    if (error?.code !== 'ENOENT') {
+      await debug({ event: 'tasks-read-failed', error: String(error?.message ?? error) })
+    }
+    return
+  }
+  let rows
+  try {
+    rows = JSON.parse(raw)
+  } catch (error) {
+    // 坏文件挪走留证，不能直接当空账继续写，否则下一次 persist 就把它覆盖了。
+    try {
+      await rename(TASKS_FILE, `${TASKS_FILE}.corrupt-${Date.now()}`)
+    } catch {}
+    await debug({ event: 'tasks-corrupt', error: String(error?.message ?? error) })
+    return
+  }
+  try {
+    if (!Array.isArray(rows)) throw new Error('账本不是数组')
     for (const row of rows) {
       if (!row?.taskId) continue
       // 上次进程退出时还在跑的行：现在肯定没有句柄了，收成 failed。
@@ -195,7 +223,7 @@ async function loadTasks() {
     // 迁移过的行写回磁盘，下次启动不会再算一遍。
     await persistTasks?.()
   } catch {
-    // First run: nothing to load.
+    // 账本结构异常时也要能启动。
   }
 }
 

@@ -484,7 +484,10 @@ export async function renameBot(root, from, to) {
     return { ok: false, error: `找不到 ${fromId}` }
   }
 
-  await writeFile(toJson, `${JSON.stringify({ ...bot, id: toId }, null, 2)}\n`, 'utf8')
+  // 成长签名覆盖 id：不重签的话，下次 loadBots 会把成长当成被改过而清零。
+  const next = { ...bot, id: toId }
+  if (next.growth) next.integrity = await signGrowth(root, toId, next.growth)
+  await writeFile(toJson, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
   const { rm } = await import('node:fs/promises')
   await rm(fromJson)
   try {

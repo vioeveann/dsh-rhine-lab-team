@@ -39,15 +39,20 @@ export function createMailbox({ root }) {
   }
 
   async function readAll() {
-    let raw = ''
+    let raw
     try {
       raw = await readFile(file, 'utf8')
-    } catch {
-      return []
+    } catch (error) {
+      // 没有文件 = 还没人发过信；其它读错误必须抛回调用方，
+      // 否则 send/markRead 会拿空表写回，把整箱信清掉。
+      if (error?.code === 'ENOENT') return []
+      throw new Error(`读不到信箱（${error?.code ?? 'unknown'}）：${String(error?.message ?? error)}`)
     }
     const rows = []
+    let seen = 0
     for (const line of raw.split('\n')) {
       if (!line.trim()) continue
+      seen += 1
       try {
         const row = JSON.parse(line)
         if (row?.id && row?.from && row?.to) rows.push(row)
@@ -55,6 +60,8 @@ export function createMailbox({ root }) {
         // A torn last line must not hide the rest.
       }
     }
+    // 有一整箱却一条也解析不出来：文件坏了，宁可报错也不能当空箱覆写。
+    if (seen > 0 && rows.length === 0) throw new Error('信箱文件损坏，拒绝覆盖')
     return rows
   }
 
@@ -251,6 +258,33 @@ export function createMailbox({ root }) {
     return counts
   }
 
+  /**
+   * 改名后把历史信件里的 from/to 一起改掉，免得旧 id 的信再也查不到。
+   * @param fromId - 旧 id。
+   * @param toId - 新 id。
+   */
+  async function renamePeer(fromId, toId) {
+    const from = text(fromId)
+    const to = text(toId)
+    if (!from || !to || from === to) return { ok: false, error: 'id 不合法' }
+    return locked(async () => {
+      const rows = await readAll()
+      let changed = 0
+      for (const row of rows) {
+        if (row.from === from) {
+          row.from = to
+          changed += 1
+        }
+        if (row.to === from) {
+          row.to = to
+          changed += 1
+        }
+      }
+      if (changed > 0) await writeAll(rows)
+      return { ok: true, changed }
+    })
+  }
+
   return {
     file,
     send,
@@ -264,6 +298,7 @@ export function createMailbox({ root }) {
     confirmPrompt,
     releasePrompt,
     unreadCounts,
+    renamePeer,
   }
 }
 

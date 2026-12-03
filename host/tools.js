@@ -1050,7 +1050,9 @@ export function registerMemoryTools(ctx, options) {
     const name = String(raw ?? '').trim()
     if (name === '') return ''
     const match = /^([a-z0-9_]+)-t-[a-z0-9]+$/.exec(name)
-    return match ? match[1] : name
+    const candidate = match ? match[1] : name
+    // 只认合法 id：这三个工具会直接拼进 bots/<id>/ 路径，别让 `../` 之类跑出数据目录。
+    return /^[a-z0-9][a-z0-9-]*$/.test(candidate) ? candidate : ''
   }
 
   const disposeRecall = tools.register({
@@ -1068,6 +1070,7 @@ export function registerMemoryTools(ctx, options) {
     async execute(args, exec) {
       const botId = resolveBotId(args?.bot, exec)
       const query = String(args?.query ?? '').trim()
+      if (!botId) return JSON.stringify({ ok: false, error: '认不出是哪个 Bot：bot 参数只能是合法的小写 id' })
       const text = await readMemory(root, botId, 'project.md')
       const hits = recallLines(text, query)
       await debug?.({ event: 'recall', bot: botId, query, hits: hits.length })
@@ -1124,6 +1127,7 @@ export function registerMemoryTools(ctx, options) {
       const botId = String(args?.bot ?? '').trim()
       const hash = String(args?.hash ?? '').trim()
       if (!botId || !hash) return '缺少 bot 或 hash'
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(botId)) return 'Bot id 不合法'
       const result = await restoreSnapshot(join(root, 'bots', botId, 'memory'), hash, 'project.md')
       await debug?.({ event: 'memory_restore', bot: botId, hash, ok: result.ok })
       return result.ok ? `已回到 ${hash}（project.md）` : `回退失败：${result.error}`
@@ -1142,6 +1146,7 @@ export function registerMemoryTools(ctx, options) {
     },
     async execute(args) {
       const botId = String(args?.bot ?? '').trim()
+      if (!/^[a-z0-9][a-z0-9-]*$/.test(botId)) return 'Bot id 不合法'
       const rows = await listSnapshots(join(root, 'bots', botId, 'memory'))
       if (rows.length === 0) return '（还没有快照）'
       return rows.map((row) => `${row.hash}  ${row.when}  ${row.subject}`).join('\n')
@@ -1754,6 +1759,7 @@ export function registerTeamTools(ctx, options) {
       chainId: entry.chainId ?? entry.taskId,
     }, { ...exec, signal: reviewAbort.signal }).catch((error) => {
       entry.reviewTaskId = ''
+      reviewQueued.delete(entry.taskId)
       void persistTasks?.()
       void debug?.({ event: 'review-queue', ok: false, taskId: entry.taskId, error: String(error?.message ?? error) })
     })
@@ -1945,7 +1951,7 @@ export function registerTeamTools(ctx, options) {
           parsed = null
         }
         lastParsed = parsed
-        if (parsed?.status === 'queued' && String(parsed?.message ?? '').includes('在跑')) {
+        if (parsed?.status === 'queued' && parsed?.queued === true) {
           await new Promise((resolve) => setTimeout(resolve, 2000))
           continue
         }
@@ -2169,10 +2175,12 @@ export function registerTeamTools(ctx, options) {
       // 批量派活自己按并发上限分批，不再逐件过这个闸。
       if (!gate.ok && args?.__batch !== true) {
         await releasePromptMail()
+        // 没有真正入账的任务号不能给出去：调用方拿它查不到东西。
+        // queued 标记让 deferAccepted 能认出「并发闸挡住、下一轮再试」。
         return JSON.stringify({
           status: 'queued',
+          queued: true,
           bot: bot.id,
-          taskId,
           message: `这个会话还有 ${gate.active} 件在跑（上限 ${limit}），等一件回来再派。`,
         })
       }
@@ -2604,6 +2612,12 @@ export function registerTeamTools(ctx, options) {
           error: String(error?.message ?? error),
         })
       } finally {
+        // 失败/超时也要把看门狗停掉，否则它还会往已收尾的任务里发催促。
+        try {
+          stallWatch?.stop?.()
+        } catch {
+          // 已经停过
+        }
         if (!detached) {
           pending.delete(childId)
           running.delete(taskId)
@@ -3165,7 +3179,7 @@ export function registerTeamTools(ctx, options) {
           label: after.label,
           speech: speech.ok ? speech.speech : null,
         // 固定文案（没写人设）时面板要让动效至少转一会儿，别一闪而过。
-        fixed: !personaSpeech,
+        fixed: speechText === DEFAULT_SPEECH,
           ...(speech.ok
             ? { relay: `这段感言用 member 围栏转述给${address()}：id 用它自己，role 用它职责，status 用 ready，body 放感言原文，不要改写。` }
             : { speechError: speech.error }),
@@ -3974,6 +3988,13 @@ export function registerTeamTools(ctx, options) {
             error: '通过必须填 grade：excellent / good / pass / poor（不填就不结算经验，也不算好评率）',
           })
         }
+        // 还在跑、排队或卡住的任务不能验收；跑完/失败的历史任务允许补判。
+        if (['running', 'queued', 'blocked', 'needs-decision'].includes(entry.status)) {
+          return JSON.stringify({
+            ok: false,
+            error: `这件任务现在是「${entry.status}」，还没到验收这一步。等它跑完、审计完（status=ready）再验收。`,
+          })
+        }
         // excellent 是唯一会把好评率抬起来的一档：必须有审计记录才准给。
         // 审计员不在了（用户删了）就放行——那时候没有第二双眼睛，只能靠我自己核。
         if (verdict === 'accepted' && gradeInput === 'excellent') {
@@ -4235,6 +4256,9 @@ export function registerTeamTools(ctx, options) {
   )
 
   // 面板上的「重试」按钮走这里：拿到原会话的 live agent 再派一次。
+  // 进程重启后的排队自动恢复定时器；由下面的 api 装配块登记，disposer 统一清。
+  let autoResumeCleanup = null
+
   if (options.api && typeof options.api === 'object') {
     options.api.cancel = async (taskId) => {
       const id = String(taskId ?? '').trim()
@@ -4800,6 +4824,14 @@ export function registerTeamTools(ctx, options) {
         await controller.create({ sessionId, ...(cwd === '' ? {} : { cwd }) })
       } catch (error) {
         privateOpenings.delete(sessionId)
+        // 会话没建起来就把 private.json 里的记录撤掉：否则下次点私聊会复用一个不存在的会话。
+        try {
+          if (entry) setPrivateEntry(state, bot.id, entry)
+          else if (state?.bots) delete state.bots[bot.id]
+          await writePrivateState(root, state)
+        } catch {
+          // 回滚失败不盖住真正的建会话错误
+        }
         await debug?.({ event: 'private-create', bot: bot.id, ok: false, error: String(error?.message ?? error) })
         return { ok: false, error: `私聊会话没建起来：${String(error?.message ?? error)}` }
       }
@@ -5071,9 +5103,15 @@ export function registerTeamTools(ctx, options) {
     firstAuto.unref?.()
     autoResumeTimer = setInterval(autoResumeQueued, 15000)
     autoResumeTimer.unref?.()
+    autoResumeCleanup = () => {
+      clearTimeout(firstAuto)
+      clearInterval(autoResumeTimer)
+    }
   }
 
   return () => {
+    autoResumeCleanup?.()
+    resumeTools()
     disposeDispatch()
     disposeBatch()
     disposePlan()
@@ -5287,7 +5325,7 @@ export function installChildDecoration(ctx, options) {
   return ctx.on('agent/created', async ({ agent }) => {
     const header = agent?.session?.header ?? {}
     let hit = pending.get(header.id)
-    let kind = 'dispatch'
+    let kind = hit?.chatKind ? 'chat' : 'dispatch'
     if (hit) {
       hit = { ...hit, sessionId: header.id, parentSession: header.parentSession, kind }
     } else {
@@ -5475,7 +5513,7 @@ export function installChildDecoration(ctx, options) {
     }
 
     try {
-      const mode = hit?.bot === AUDITOR_ID ? 'read-only' : 'workspace-write'
+      const mode = hit?.bot?.id === AUDITOR_ID ? 'read-only' : 'workspace-write'
       agent.session.append('sandbox/mode', { mode, source: 'delegation' })
       await debug?.({ event: 'sandbox', ok: true, mode, writableRoot: writableRootRegistered })
     } catch (error) {
